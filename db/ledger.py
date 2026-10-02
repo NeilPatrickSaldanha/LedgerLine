@@ -1,0 +1,216 @@
+import logging
+import sqlite3
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
+
+from llm.extract_invoice import APPROVAL_GATED_FIELDS, InvoiceExtraction
+
+DB_PATH = Path(__file__).parent / "ledger.db"
+
+_ALL_FIELD_NAMES = ("vendor", "date", "amount", "tax", "currency", "category")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ledger (
+    ledger_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_file         TEXT NOT NULL,
+    extraction_source   TEXT NOT NULL CHECK (extraction_source IN ('digital', 'vision')),
+    status              TEXT NOT NULL,
+    vendor              TEXT,
+    invoice_date        TEXT,
+    amount_cents        INTEGER,
+    tax_cents           INTEGER,
+    currency            TEXT,
+    category            TEXT,
+    min_confidence      REAL NOT NULL,
+    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS field_confidence (
+    ledger_id   INTEGER NOT NULL,
+    field_name  TEXT NOT NULL,
+    value       TEXT,
+    confidence  REAL NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('verified', 'interpretation', 'missing')),
+    PRIMARY KEY (ledger_id, field_name),
+    FOREIGN KEY (ledger_id) REFERENCES ledger (ledger_id)
+);
+"""
+
+
+def get_connection(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db(db_path: Path | str = DB_PATH) -> None:
+    """Create the ledger and field_confidence tables if they don't exist."""
+    conn = get_connection(db_path)
+    try:
+        conn.executescript(_SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def to_cents(value: str | None) -> int | None:
+    """Convert a decimal amount string (e.g. "247.50", "1,234.56") to integer cents.
+
+    Uses Decimal throughout to avoid float rounding error. Returns None for
+    None input or a value that can't be parsed as a decimal number.
+    """
+    if value is None:
+        return None
+
+    cleaned = value.replace(",", "").strip()
+    if not cleaned:
+        return None
+
+    try:
+        amount = Decimal(cleaned)
+    except InvalidOperation:
+        logging.warning("to_cents could not parse value: %r", value)
+        return None
+
+    cents = (amount * 100).to_integral_value(rounding=ROUND_HALF_UP)
+    return int(cents)
+
+
+def insert_invoice(
+    extraction: InvoiceExtraction,
+    source_file: str,
+    extraction_source: str,
+    status: str,
+    db_path: Path | str = DB_PATH,
+) -> int:
+    """Write the ledger row and all field_confidence rows in one transaction.
+
+    min_confidence is computed from the five approval-gated fields only
+    (vendor, date, amount, tax, currency) — category is excluded.
+
+    Returns the new ledger_id.
+    """
+    # Find the lowest confidence among the fields that need human approval.
+    # category is not in APPROVAL_GATED_FIELDS, so it does not affect this.
+    min_confidence = None
+    for field_name in APPROVAL_GATED_FIELDS:
+        field = getattr(extraction, field_name)
+        if min_confidence is None or field.confidence < min_confidence:
+            min_confidence = field.confidence
+
+    # Pull out the plain values we need for the ledger row.
+    vendor = extraction.vendor.value
+    invoice_date = extraction.date.value
+    amount_cents = to_cents(extraction.amount.value)
+    tax_cents = to_cents(extraction.tax.value)
+    currency = extraction.currency.value
+    category = extraction.category.value
+
+    conn = get_connection(db_path)
+    try:
+        # Everything inside this "with conn:" block is one transaction.
+        with conn:
+            # Insert the main ledger row first, so we get a ledger_id.
+            cursor = conn.execute(
+                """
+                INSERT INTO ledger (
+                    source_file, extraction_source, status,
+                    vendor, invoice_date, amount_cents, tax_cents, currency, category,
+                    min_confidence
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    source_file,
+                    extraction_source,
+                    status,
+                    vendor,
+                    invoice_date,
+                    amount_cents,
+                    tax_cents,
+                    currency,
+                    category,
+                    min_confidence,
+                ),
+            )
+            ledger_id = cursor.lastrowid
+
+            # Insert one field_confidence row per field, one at a time.
+            for field_name in _ALL_FIELD_NAMES:
+                field = getattr(extraction, field_name)
+                conn.execute(
+                    """
+                    INSERT INTO field_confidence (ledger_id, field_name, value, confidence, status)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (ledger_id, field_name, field.value, field.confidence, field.status),
+                )
+
+        return ledger_id
+    finally:
+        conn.close()
+
+
+def totals_by_vendor(db_path: Path | str = DB_PATH) -> list[sqlite3.Row]:
+    """Total amount_cents per vendor, grouped by currency."""
+    conn = get_connection(db_path)
+    try:
+        return conn.execute(
+            """
+            SELECT vendor, currency, SUM(amount_cents) AS total_cents, COUNT(*) AS invoice_count
+            FROM ledger
+            WHERE vendor IS NOT NULL AND currency IS NOT NULL
+              AND status IN ('auto_approved', 'approved')
+            GROUP BY vendor, currency
+            ORDER BY vendor, currency
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def totals_by_month(db_path: Path | str = DB_PATH) -> list[sqlite3.Row]:
+    """Total amount_cents per month (YYYY-MM, from invoice_date), grouped by currency."""
+    conn = get_connection(db_path)
+    try:
+        return conn.execute(
+            """
+            SELECT substr(invoice_date, 1, 7) AS month, currency,
+                   SUM(amount_cents) AS total_cents, COUNT(*) AS invoice_count
+            FROM ledger
+            WHERE invoice_date IS NOT NULL AND currency IS NOT NULL
+              AND status IN ('auto_approved', 'approved')
+            GROUP BY month, currency
+            ORDER BY month, currency
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def totals_by_category(db_path: Path | str = DB_PATH) -> list[sqlite3.Row]:
+    """Total amount_cents per category, grouped by currency."""
+    conn = get_connection(db_path)
+    try:
+        return conn.execute(
+            """
+            SELECT category, currency, SUM(amount_cents) AS total_cents, COUNT(*) AS invoice_count
+            FROM ledger
+            WHERE category IS NOT NULL AND currency IS NOT NULL
+              AND status IN ('auto_approved', 'approved')
+            GROUP BY category, currency
+            ORDER BY category, currency
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def unknown_tax_count(db_path: Path | str = DB_PATH) -> int:
+    """Count of ledger rows where tax could not be determined (tax_cents IS NULL)."""
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute("SELECT COUNT(*) AS count FROM ledger WHERE tax_cents IS NULL").fetchone()
+        return row["count"]
+    finally:
+        conn.close()

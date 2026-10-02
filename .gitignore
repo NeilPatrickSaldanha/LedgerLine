@@ -1,0 +1,10 @@
+.venv/
+.env
+*.db
+inbox/
+processed/
+pending/
+failed/
+__pycache__/
+*.pyc
+.DS_Store
