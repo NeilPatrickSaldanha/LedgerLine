@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     currency            TEXT,
     category            TEXT,
     min_confidence      REAL NOT NULL,
+    problem_fields      TEXT NOT NULL DEFAULT '',
     created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -83,14 +84,24 @@ def insert_invoice(
     extraction_source: str,
     status: str,
     db_path: Path | str = DB_PATH,
+    problem_fields: list[str] | None = None,
 ) -> int:
     """Write the ledger row and all field_confidence rows in one transaction.
 
     min_confidence is computed from the five approval-gated fields only
     (vendor, date, amount, tax, currency) — category is excluded.
 
+    problem_fields is the list of field names the approval gate flagged
+    (e.g. ["amount", "tax"]). It is saved as comma-separated text. If it's
+    None or empty, an empty string is saved.
+
     Returns the new ledger_id.
     """
+    # Turn the list of problem field names into comma-separated text.
+    if problem_fields is None:
+        problem_fields_text = ""
+    else:
+        problem_fields_text = ",".join(problem_fields)
     # Find the lowest confidence among the fields that need human approval.
     # category is not in APPROVAL_GATED_FIELDS, so it does not affect this.
     min_confidence = None
@@ -117,8 +128,8 @@ def insert_invoice(
                 INSERT INTO ledger (
                     source_file, extraction_source, status,
                     vendor, invoice_date, amount_cents, tax_cents, currency, category,
-                    min_confidence
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    min_confidence, problem_fields
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     source_file,
@@ -131,6 +142,7 @@ def insert_invoice(
                     currency,
                     category,
                     min_confidence,
+                    problem_fields_text,
                 ),
             )
             ledger_id = cursor.lastrowid
@@ -212,5 +224,48 @@ def unknown_tax_count(db_path: Path | str = DB_PATH) -> int:
     try:
         row = conn.execute("SELECT COUNT(*) AS count FROM ledger WHERE tax_cents IS NULL").fetchone()
         return row["count"]
+    finally:
+        conn.close()
+
+
+def get_pending_invoices(db_path: Path | str = DB_PATH) -> list[dict]:
+    """Get every ledger row with status 'pending', oldest first.
+
+    Each invoice is returned as a plain dict. It has all the ledger
+    columns, plus a "fields" key holding a dict keyed by field name, where
+    each value is another dict with "value", "confidence", and "status".
+    """
+    conn = get_connection(db_path)
+    try:
+        # Get all the pending ledger rows, oldest first (the ones that have
+        # been waiting the longest show up first).
+        ledger_rows = conn.execute(
+            "SELECT * FROM ledger WHERE status = ? ORDER BY created_at ASC, ledger_id ASC",
+            ("pending",),
+        ).fetchall()
+
+        invoices = []
+
+        # For each pending invoice, also load its field_confidence rows.
+        for ledger_row in ledger_rows:
+            invoice = dict(ledger_row)
+
+            field_rows = conn.execute(
+                "SELECT field_name, value, confidence, status FROM field_confidence WHERE ledger_id = ?",
+                (ledger_row["ledger_id"],),
+            ).fetchall()
+
+            fields = {}
+            for field_row in field_rows:
+                fields[field_row["field_name"]] = {
+                    "value": field_row["value"],
+                    "confidence": field_row["confidence"],
+                    "status": field_row["status"],
+                }
+
+            invoice["fields"] = fields
+            invoices.append(invoice)
+
+        return invoices
     finally:
         conn.close()

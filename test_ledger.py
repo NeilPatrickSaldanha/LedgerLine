@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 
 from db.ledger import (
+    get_pending_invoices,
     init_db,
     insert_invoice,
     to_cents,
@@ -168,6 +169,118 @@ conn.close()
 
 check_6_passed = insert_raised_an_error and rollback_row_count == 0
 show_check(6, "Rollback leaves no half-written invoice", check_6_passed)
+
+
+# Insert one more pending invoice, this time with problem_fields set, so we
+# can check that problem_fields and get_pending_invoices work correctly.
+problem_extraction = InvoiceExtraction(
+    vendor=good_field("Problem Co"),
+    date=good_field("2026-05-01"),
+    amount=FieldValue(value="500.00", confidence=0.5, status="verified"),
+    tax=FieldValue(value=None, confidence=0.0, status="missing"),
+    currency=good_field("USD"),
+    category=good_category(),
+)
+insert_invoice(
+    problem_extraction,
+    "problem_test.pdf",
+    "digital",
+    "pending",
+    db_path,
+    problem_fields=["amount", "tax"],
+)
+
+
+# Check 7: problem_fields is saved as comma-separated text, and defaults to
+# an empty string when no problem_fields list is given.
+conn = sqlite3.connect(db_path)
+problem_row = conn.execute(
+    "SELECT problem_fields FROM ledger WHERE source_file = ?", ("problem_test.pdf",)
+).fetchone()
+halden_row = conn.execute(
+    "SELECT problem_fields FROM ledger WHERE source_file = ?", ("halden.pdf",)
+).fetchone()
+conn.close()
+
+check_7_passed = True
+if problem_row[0] != "amount,tax":
+    check_7_passed = False
+if halden_row[0] != "":
+    check_7_passed = False
+show_check(7, "problem_fields is saved and read back correctly", check_7_passed)
+
+
+# Check 8: get_pending_invoices returns only the pending rows, and each one
+# has a "fields" dict filled in with all six fields.
+pending_invoices = get_pending_invoices(db_path)
+
+pending_source_files = []
+for invoice in pending_invoices:
+    pending_source_files.append(invoice["source_file"])
+
+expected_pending_source_files = ["halden.pdf", "problem_test.pdf"]
+
+check_8_passed = sorted(pending_source_files) == sorted(expected_pending_source_files)
+
+expected_field_names = ["amount", "category", "currency", "date", "tax", "vendor"]
+for invoice in pending_invoices:
+    fields = invoice["fields"]
+    if sorted(fields.keys()) != expected_field_names:
+        check_8_passed = False
+    for field_name in fields:
+        field_info = fields[field_name]
+        if "value" not in field_info:
+            check_8_passed = False
+        if "confidence" not in field_info:
+            check_8_passed = False
+        if "status" not in field_info:
+            check_8_passed = False
+
+show_check(8, "get_pending_invoices returns pending rows with fields filled in", check_8_passed)
+
+
+# Check 9: get_pending_invoices returns the oldest pending invoice first.
+# Insert two more pending invoices, one right after the other, and check
+# that the one inserted first comes back first.
+first_pending_extraction = InvoiceExtraction(
+    vendor=good_field("First In Line"),
+    date=good_field("2026-06-01"),
+    amount=good_field("10.00"),
+    tax=good_field("1.00"),
+    currency=good_field("USD"),
+    category=good_category(),
+)
+second_pending_extraction = InvoiceExtraction(
+    vendor=good_field("Second In Line"),
+    date=good_field("2026-06-02"),
+    amount=good_field("20.00"),
+    tax=good_field("2.00"),
+    currency=good_field("USD"),
+    category=good_category(),
+)
+
+insert_invoice(first_pending_extraction, "order_test_first.pdf", "digital", "pending", db_path)
+insert_invoice(second_pending_extraction, "order_test_second.pdf", "digital", "pending", db_path)
+
+pending_invoices_for_order = get_pending_invoices(db_path)
+
+# Find where each of our two test invoices landed in the returned list.
+first_position = None
+second_position = None
+position = 0
+for invoice in pending_invoices_for_order:
+    if invoice["source_file"] == "order_test_first.pdf":
+        first_position = position
+    if invoice["source_file"] == "order_test_second.pdf":
+        second_position = position
+    position += 1
+
+check_9_passed = True
+if first_position is None or second_position is None:
+    check_9_passed = False
+elif first_position > second_position:
+    check_9_passed = False
+show_check(9, "get_pending_invoices returns oldest first", check_9_passed)
 
 
 # Clean up the temporary database file.
