@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS field_confidence (
     PRIMARY KEY (ledger_id, field_name),
     FOREIGN KEY (ledger_id) REFERENCES ledger (ledger_id)
 );
+
+CREATE TABLE IF NOT EXISTS action_log (
+    log_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ledger_id   INTEGER NOT NULL,
+    action      TEXT NOT NULL CHECK (action IN ('approved', 'rejected')),
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    FOREIGN KEY (ledger_id) REFERENCES ledger (ledger_id)
+);
 """
 
 
@@ -267,5 +275,118 @@ def get_pending_invoices(db_path: Path | str = DB_PATH) -> list[dict]:
             invoices.append(invoice)
 
         return invoices
+    finally:
+        conn.close()
+
+
+def _set_status_and_log(ledger_id: int, new_status: str, db_path: Path | str) -> bool:
+    """Move a pending invoice to new_status and log it, in one transaction.
+
+    Only touches the row if it is still 'pending'. Returns True if a row
+    changed, False if the invoice was already handled (or doesn't exist).
+    """
+    conn = get_connection(db_path)
+    try:
+        # Everything inside this "with conn:" block is one transaction.
+        with conn:
+            cursor = conn.execute(
+                "UPDATE ledger SET status = ? WHERE ledger_id = ? AND status = 'pending'",
+                (new_status, ledger_id),
+            )
+
+            # If nothing changed, the invoice was already approved or
+            # rejected, so don't write a log line.
+            if cursor.rowcount == 0:
+                return False
+
+            conn.execute(
+                "INSERT INTO action_log (ledger_id, action) VALUES (?, ?)",
+                (ledger_id, new_status),
+            )
+            return True
+    finally:
+        conn.close()
+
+
+def approve_invoice(ledger_id: int, db_path: Path | str = DB_PATH) -> bool:
+    """Approve a pending invoice. Returns True if it changed, otherwise False."""
+    return _set_status_and_log(ledger_id, "approved", db_path)
+
+
+def decline_invoice(ledger_id: int, db_path: Path | str = DB_PATH) -> bool:
+    """Reject a pending invoice. The row is kept, never deleted.
+
+    Returns True if it changed, otherwise False.
+    """
+    return _set_status_and_log(ledger_id, "rejected", db_path)
+
+
+def get_last_action(db_path: Path | str = DB_PATH) -> dict | None:
+    """Get the newest approve/decline action, or None if there are none yet.
+
+    Returns a dict with vendor, amount_cents, currency, action, created_at.
+    """
+    conn = get_connection(db_path)
+    try:
+        # Step 1: the newest line in the action log.
+        log_row = conn.execute(
+            "SELECT ledger_id, action, created_at FROM action_log ORDER BY log_id DESC LIMIT 1"
+        ).fetchone()
+
+        if log_row is None:
+            return None
+
+        # Step 2: look up that invoice's details in the ledger.
+        ledger_row = conn.execute(
+            "SELECT vendor, amount_cents, currency FROM ledger WHERE ledger_id = ?",
+            (log_row["ledger_id"],),
+        ).fetchone()
+
+        return {
+            "vendor": ledger_row["vendor"],
+            "amount_cents": ledger_row["amount_cents"],
+            "currency": ledger_row["currency"],
+            "action": log_row["action"],
+            "created_at": log_row["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def get_action_history(db_path: Path | str = DB_PATH) -> list[dict]:
+    """Get every approve/decline action, newest first.
+
+    Each action is a dict with log_id, ledger_id, vendor, amount_cents,
+    currency, action, created_at. Returns an empty list if there are none.
+    """
+    conn = get_connection(db_path)
+    try:
+        # Step 1: every line in the action log, newest first.
+        log_rows = conn.execute(
+            "SELECT log_id, ledger_id, action, created_at FROM action_log ORDER BY log_id DESC"
+        ).fetchall()
+
+        history = []
+
+        # Step 2: for each action, look up that invoice's details.
+        for log_row in log_rows:
+            ledger_row = conn.execute(
+                "SELECT vendor, amount_cents, currency FROM ledger WHERE ledger_id = ?",
+                (log_row["ledger_id"],),
+            ).fetchone()
+
+            history.append(
+                {
+                    "log_id": log_row["log_id"],
+                    "ledger_id": log_row["ledger_id"],
+                    "vendor": ledger_row["vendor"],
+                    "amount_cents": ledger_row["amount_cents"],
+                    "currency": ledger_row["currency"],
+                    "action": log_row["action"],
+                    "created_at": log_row["created_at"],
+                }
+            )
+
+        return history
     finally:
         conn.close()

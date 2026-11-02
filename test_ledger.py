@@ -8,6 +8,10 @@ import sqlite3
 import tempfile
 
 from db.ledger import (
+    approve_invoice,
+    decline_invoice,
+    get_action_history,
+    get_last_action,
     get_pending_invoices,
     init_db,
     insert_invoice,
@@ -283,8 +287,181 @@ elif first_position > second_position:
 show_check(9, "get_pending_invoices returns oldest first", check_9_passed)
 
 
+def get_status(ledger_id):
+    # Read one invoice's status straight from the database.
+    conn = sqlite3.connect(db_path)
+    status = conn.execute("SELECT status FROM ledger WHERE ledger_id = ?", (ledger_id,)).fetchone()[0]
+    conn.close()
+    return status
+
+
+def get_action_log_rows():
+    # Read every action_log line as (ledger_id, action), oldest first.
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute("SELECT ledger_id, action FROM action_log ORDER BY log_id").fetchall()
+    conn.close()
+    return rows
+
+
+# Check 10: get_last_action returns None while the action log is empty.
+check_10_passed = get_last_action(db_path) is None
+show_check(10, "get_last_action returns None when the log is empty", check_10_passed)
+
+
+# Two fresh pending invoices: one to approve, one to decline.
+approve_me_extraction = InvoiceExtraction(
+    vendor=good_field("Approve Me Ltd"),
+    date=good_field("2026-07-01"),
+    amount=good_field("50.00"),
+    tax=good_field("5.00"),
+    currency=good_field("CAD"),
+    category=good_category(),
+)
+decline_me_extraction = InvoiceExtraction(
+    vendor=good_field("Decline Me Ltd"),
+    date=good_field("2026-07-02"),
+    amount=good_field("75.00"),
+    tax=good_field("7.50"),
+    currency=good_field("CAD"),
+    category=good_category(),
+)
+approve_me_id = insert_invoice(approve_me_extraction, "approve_me.pdf", "digital", "pending", db_path)
+decline_me_id = insert_invoice(decline_me_extraction, "decline_me.pdf", "digital", "pending", db_path)
+
+
+# Check 11: approving a pending invoice returns True, sets status to
+# 'approved', and writes exactly 1 action_log line.
+approve_result = approve_invoice(approve_me_id, db_path)
+check_11_passed = True
+if approve_result is not True:
+    check_11_passed = False
+if get_status(approve_me_id) != "approved":
+    check_11_passed = False
+if get_action_log_rows() != [(approve_me_id, "approved")]:
+    check_11_passed = False
+show_check(11, "approve_invoice approves a pending invoice and logs it", check_11_passed)
+
+
+# Check 12: approving the same invoice again returns False, leaves the
+# status alone, and adds no new log line.
+approve_again_result = approve_invoice(approve_me_id, db_path)
+check_12_passed = True
+if approve_again_result is not False:
+    check_12_passed = False
+if get_status(approve_me_id) != "approved":
+    check_12_passed = False
+if len(get_action_log_rows()) != 1:
+    check_12_passed = False
+show_check(12, "approve_invoice twice does nothing the second time", check_12_passed)
+
+
+# Check 13: declining a pending invoice returns True, sets status to
+# 'rejected', and writes a 'rejected' log line. The row is not deleted.
+decline_result = decline_invoice(decline_me_id, db_path)
+check_13_passed = True
+if decline_result is not True:
+    check_13_passed = False
+if get_status(decline_me_id) != "rejected":
+    check_13_passed = False
+if (decline_me_id, "rejected") not in get_action_log_rows():
+    check_13_passed = False
+show_check(13, "decline_invoice rejects a pending invoice and logs it", check_13_passed)
+
+
+# Check 14: approving a rejected invoice returns False and it stays rejected.
+approve_rejected_result = approve_invoice(decline_me_id, db_path)
+check_14_passed = True
+if approve_rejected_result is not False:
+    check_14_passed = False
+if get_status(decline_me_id) != "rejected":
+    check_14_passed = False
+if len(get_action_log_rows()) != 2:
+    check_14_passed = False
+show_check(14, "approve_invoice on a rejected invoice does nothing", check_14_passed)
+
+
+# Check 15: get_last_action returns the newest action, which is the decline.
+last_action = get_last_action(db_path)
+check_15_passed = True
+if last_action is None:
+    check_15_passed = False
+else:
+    if last_action["vendor"] != "Decline Me Ltd":
+        check_15_passed = False
+    if last_action["amount_cents"] != 7500:
+        check_15_passed = False
+    if last_action["currency"] != "CAD":
+        check_15_passed = False
+    if last_action["action"] != "rejected":
+        check_15_passed = False
+    if not last_action["created_at"]:
+        check_15_passed = False
+show_check(15, "get_last_action returns the newest action", check_15_passed)
+
+
+# Check 16: the approved invoice counts in totals_by_vendor, the rejected
+# one does not.
+vendor_names_after_actions = []
+for row in totals_by_vendor(db_path):
+    vendor_names_after_actions.append(row["vendor"])
+
+check_16_passed = True
+if "Approve Me Ltd" not in vendor_names_after_actions:
+    check_16_passed = False
+if "Decline Me Ltd" in vendor_names_after_actions:
+    check_16_passed = False
+show_check(16, "totals_by_vendor counts approved, skips rejected", check_16_passed)
+
+
 # Clean up the temporary database file.
 os.remove(db_path)
+
+
+# For the history checks, start over with a second fresh database so the
+# action log is empty again.
+history_db_fd, history_db_path = tempfile.mkstemp(suffix=".db")
+os.close(history_db_fd)
+init_db(history_db_path)
+
+
+# Check 17: get_action_history returns an empty list when the log is empty.
+check_17_passed = get_action_history(history_db_path) == []
+show_check(17, "get_action_history returns an empty list when the log is empty", check_17_passed)
+
+
+# Approve one invoice, then decline another.
+history_approve_id = insert_invoice(
+    approve_me_extraction, "history_approve.pdf", "digital", "pending", history_db_path
+)
+history_decline_id = insert_invoice(
+    decline_me_extraction, "history_decline.pdf", "digital", "pending", history_db_path
+)
+approve_invoice(history_approve_id, history_db_path)
+decline_invoice(history_decline_id, history_db_path)
+
+
+# Check 18: get_action_history returns both actions, newest first, so the
+# decline comes before the approve.
+action_history = get_action_history(history_db_path)
+check_18_passed = True
+if len(action_history) != 2:
+    check_18_passed = False
+else:
+    newest = action_history[0]
+    oldest = action_history[1]
+    if newest["ledger_id"] != history_decline_id:
+        check_18_passed = False
+    if newest["vendor"] != "Decline Me Ltd" or newest["action"] != "rejected":
+        check_18_passed = False
+    if oldest["ledger_id"] != history_approve_id:
+        check_18_passed = False
+    if oldest["vendor"] != "Approve Me Ltd" or oldest["action"] != "approved":
+        check_18_passed = False
+show_check(18, "get_action_history returns 2 actions, newest first", check_18_passed)
+
+
+# Clean up the second temporary database file.
+os.remove(history_db_path)
 
 
 # Print a summary line at the end.
