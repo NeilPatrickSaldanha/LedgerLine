@@ -35,6 +35,7 @@ insert_invoice(
     "digital",
     "pending",
     problem_fields=["amount"],
+    problem_reasons=["Amount: only 80% sure (needs 85%)"],
 )
 inserted_count += 1
 
@@ -53,6 +54,7 @@ insert_invoice(
     "digital",
     "pending",
     problem_fields=["tax"],
+    problem_reasons=["Tax: not found on the document"],
 )
 inserted_count += 1
 
@@ -71,6 +73,7 @@ insert_invoice(
     "digital",
     "pending",
     problem_fields=["currency"],
+    problem_reasons=["Currency: guessed USD, not printed on the document"],
 )
 inserted_count += 1
 
@@ -89,6 +92,7 @@ insert_invoice(
     "digital",
     "pending",
     problem_fields=["date", "amount"],
+    problem_reasons=["Date: not found on the document", "Amount: only 50% sure (needs 85%)"],
 )
 inserted_count += 1
 

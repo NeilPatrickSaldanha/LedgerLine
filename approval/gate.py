@@ -80,3 +80,47 @@ def check_gate(extraction, text):
         return ("pending", problem_fields)
 
     return ("auto_approved", [])
+
+
+def percent_text(confidence):
+    # Turn a confidence like 0.80 into the whole number 80.
+    return round(confidence * 100)
+
+
+def explain_problems(extraction, text, problem_fields):
+    """Give a plain-English reason for each problem field.
+
+    Returns a list of strings, one per field in problem_fields, in the
+    same order. For example: "Currency: guessed USD, not printed on the document".
+    """
+    reasons = []
+
+    for field_name in problem_fields:
+        field = getattr(extraction, field_name)
+
+        # A label like "Currency" from the field name "currency".
+        label = field_name.capitalize()
+
+        # First matching rule wins.
+        if field.status == "missing":
+            reason = f"{label}: not found on the document"
+        elif field_name == "currency" and field.status == "interpretation" and field.value == "CAD":
+            if has_us_evidence(text):
+                reason = "Currency: guessed CAD, but the text looks American"
+            elif not has_canadian_evidence(text):
+                reason = "Currency: guessed CAD, no Canadian tax number found"
+            else:
+                # The evidence is fine, so the confidence must be below
+                # CURRENCY_EVIDENCE_FLOOR.
+                reason = f"Currency: only {percent_text(field.confidence)}% sure"
+        elif field_name == "currency" and field.status == "interpretation":
+            reason = f"Currency: guessed {field.value}, not printed on the document"
+        else:
+            reason = (
+                f"{label}: only {percent_text(field.confidence)}% sure "
+                f"(needs {percent_text(THRESHOLD)}%)"
+            )
+
+        reasons.append(reason)
+
+    return reasons

@@ -214,6 +214,41 @@ if halden_row[0] != "":
 show_check(7, "problem_fields is saved and read back correctly", check_7_passed)
 
 
+# Check 7b: problem_reasons is saved one reason per line and comes back
+# from get_pending_invoices. Older calls without it (like halden.pdf) save
+# an empty string.
+reasons_extraction = InvoiceExtraction(
+    vendor=good_field("Reasons Co"),
+    date=good_field("2026-05-02"),
+    amount=FieldValue(value="60.00", confidence=0.8, status="verified"),
+    tax=FieldValue(value=None, confidence=0.0, status="missing"),
+    currency=good_field("USD"),
+    category=good_category(),
+)
+insert_invoice(
+    reasons_extraction,
+    "reasons_test.pdf",
+    "digital",
+    "pending",
+    db_path,
+    problem_fields=["amount", "tax"],
+    problem_reasons=["Amount: only 80% sure (needs 85%)", "Tax: not found on the document"],
+)
+
+reasons_by_source_file = {}
+for invoice in get_pending_invoices(db_path):
+    reasons_by_source_file[invoice["source_file"]] = invoice["problem_reasons"]
+
+check_7b_passed = True
+if reasons_by_source_file.get("reasons_test.pdf") != (
+    "Amount: only 80% sure (needs 85%)\nTax: not found on the document"
+):
+    check_7b_passed = False
+if reasons_by_source_file.get("halden.pdf") != "":
+    check_7b_passed = False
+show_check("7b", "problem_reasons is saved and read back, old calls still work", check_7b_passed)
+
+
 # Check 8: get_pending_invoices returns only the pending rows, and each one
 # has a "fields" dict filled in with all six fields.
 pending_invoices = get_pending_invoices(db_path)
@@ -222,7 +257,7 @@ pending_source_files = []
 for invoice in pending_invoices:
     pending_source_files.append(invoice["source_file"])
 
-expected_pending_source_files = ["halden.pdf", "problem_test.pdf"]
+expected_pending_source_files = ["halden.pdf", "problem_test.pdf", "reasons_test.pdf"]
 
 check_8_passed = sorted(pending_source_files) == sorted(expected_pending_source_files)
 

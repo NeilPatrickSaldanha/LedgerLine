@@ -1,7 +1,7 @@
 """Manual test cases for approval/gate.py. Run with: python test_gate.py"""
 
 from llm.extract_invoice import CategoryFieldValue, FieldValue, InvoiceExtraction
-from approval.gate import check_gate
+from approval.gate import check_gate, explain_problems
 
 
 def good_field(value):
@@ -227,6 +227,72 @@ extraction_14 = InvoiceExtraction(
 )
 result_14 = check_gate(extraction_14, "HST Reg. 776012 8841 RT0001")
 show_result(14, "CAD guessed at 0.5, tax number in text", result_14, ("auto_approved", []))
+
+
+def show_reasons(test_number, description, reasons, expected):
+    global passed_count, total_count
+
+    total_count += 1
+    line = f"Test {test_number} | {description} | expected: {expected} | got: {reasons}"
+
+    if reasons == expected:
+        passed_count += 1
+        print(line + " | PASS")
+    else:
+        print(line + " | FAIL")
+
+
+# Test 15: missing tax (reuses extraction_3 from Test 3)
+reasons_15 = explain_problems(extraction_3, "Acme Corp invoice", ["tax"])
+show_reasons(15, "Reason for missing tax", reasons_15, ["Tax: not found on the document"])
+
+
+# Test 16: amount at 0.80 (reuses extraction_2 from Test 2)
+reasons_16 = explain_problems(extraction_2, "Acme Corp invoice", ["amount"])
+show_reasons(16, "Reason for amount at 0.80", reasons_16, ["Amount: only 80% sure (needs 85%)"])
+
+
+# Test 17: CAD guessed with a US address (reuses extraction_6 from Test 6)
+reasons_17 = explain_problems(extraction_6, "Austin, TX 78702, USA", ["currency"])
+show_reasons(
+    17,
+    "Reason for CAD guessed, US text",
+    reasons_17,
+    ["Currency: guessed CAD, but the text looks American"],
+)
+
+
+# Test 18: CAD guessed with no clues at all (reuses extraction_7 from Test 7)
+reasons_18 = explain_problems(
+    extraction_7, "Invoice for consulting services, total due 100.00", ["currency"]
+)
+show_reasons(
+    18,
+    "Reason for CAD guessed, no clues",
+    reasons_18,
+    ["Currency: guessed CAD, no Canadian tax number found"],
+)
+
+
+# Test 19: USD guessed (reuses extraction_11 from Test 11)
+reasons_19 = explain_problems(extraction_11, "Invoice for consulting services", ["currency"])
+show_reasons(
+    19,
+    "Reason for USD guessed",
+    reasons_19,
+    ["Currency: guessed USD, not printed on the document"],
+)
+
+
+# Test 20: two problems keep the same order as problem_fields
+# (reuses extraction_9 from Test 9: date missing, amount at 0.7)
+reasons_20 = explain_problems(extraction_9, "Acme Corp invoice", ["date", "amount"])
+show_reasons(
+    20,
+    "Reasons for date missing and amount weak",
+    reasons_20,
+    ["Date: not found on the document", "Amount: only 70% sure (needs 85%)"],
+)
 
 
 # Print a summary line at the end.

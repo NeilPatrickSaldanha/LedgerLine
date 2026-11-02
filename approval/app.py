@@ -178,8 +178,17 @@ def field_display_name(field_name):
     return display_names.get(field_name, field_name)
 
 
-def build_why_held_html(problem_list):
-    # List the problem fields in plain words, like "Amount, Tax".
+def build_why_held_html(problem_list, problem_reasons_text):
+    # If we have plain-English reasons, show each one on its own line.
+    # The reasons came from the database, so each one is escaped.
+    if problem_reasons_text:
+        reasons_html = ""
+        for reason in problem_reasons_text.split("\n"):
+            reasons_html += f'<div class="why-held">{html.escape(reason)}</div>'
+        return reasons_html
+
+    # Older rows have no reasons saved, so fall back to listing the problem
+    # fields in plain words, like "Amount, Tax".
     if len(problem_list) == 0:
         return ""
 
@@ -405,7 +414,7 @@ def pending(msg: str = ""):
         fields = invoice["fields"]
 
         # "Why held" column: plain-English list of problem fields.
-        why_held_html = f"<td>{build_why_held_html(problem_list)}</td>"
+        why_held_html = f"<td>{build_why_held_html(problem_list, invoice['problem_reasons'])}</td>"
 
         # "Waiting since" column: the created_at timestamp, escaped.
         waiting_since_text = html.escape(str(invoice["created_at"]))

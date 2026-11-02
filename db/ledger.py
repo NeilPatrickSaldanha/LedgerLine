@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     category            TEXT,
     min_confidence      REAL NOT NULL,
     problem_fields      TEXT NOT NULL DEFAULT '',
+    problem_reasons     TEXT NOT NULL DEFAULT '',
     created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -93,6 +94,7 @@ def insert_invoice(
     status: str,
     db_path: Path | str = DB_PATH,
     problem_fields: list[str] | None = None,
+    problem_reasons: list[str] | None = None,
 ) -> int:
     """Write the ledger row and all field_confidence rows in one transaction.
 
@@ -103,6 +105,10 @@ def insert_invoice(
     (e.g. ["amount", "tax"]). It is saved as comma-separated text. If it's
     None or empty, an empty string is saved.
 
+    problem_reasons is the matching list of plain-English reasons (e.g.
+    ["Tax: not found on the document"]). It is saved one reason per line.
+    If it's None or empty, an empty string is saved.
+
     Returns the new ledger_id.
     """
     # Turn the list of problem field names into comma-separated text.
@@ -110,6 +116,12 @@ def insert_invoice(
         problem_fields_text = ""
     else:
         problem_fields_text = ",".join(problem_fields)
+
+    # Turn the list of reasons into text, one reason per line.
+    if problem_reasons is None:
+        problem_reasons_text = ""
+    else:
+        problem_reasons_text = "\n".join(problem_reasons)
     # Find the lowest confidence among the fields that need human approval.
     # category is not in APPROVAL_GATED_FIELDS, so it does not affect this.
     min_confidence = None
@@ -136,8 +148,8 @@ def insert_invoice(
                 INSERT INTO ledger (
                     source_file, extraction_source, status,
                     vendor, invoice_date, amount_cents, tax_cents, currency, category,
-                    min_confidence, problem_fields
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    min_confidence, problem_fields, problem_reasons
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     source_file,
@@ -151,6 +163,7 @@ def insert_invoice(
                     category,
                     min_confidence,
                     problem_fields_text,
+                    problem_reasons_text,
                 ),
             )
             ledger_id = cursor.lastrowid
