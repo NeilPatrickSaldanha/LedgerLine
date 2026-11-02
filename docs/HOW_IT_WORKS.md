@@ -1,0 +1,199 @@
+# How LedgerLine works
+
+Last updated: 2026-11-02
+Status: M1-M4 done, M5 pieces 1-3 done (plus history page and held-field reasons), piece 4 (Fix) next.
+
+## 1. What it does
+
+LedgerLine reads invoice PDFs and pulls out six fields: vendor, date, amount, tax, currency, category.
+A rule checker (the "gate") decides if an invoice is safe to accept automatically or needs a human.
+Held invoices wait on a web page where a person clicks Approve or Decline.
+
+## 2. The flow in one picture
+
+```
+file lands in inbox/
+  -> watcher.py (InboxHandler)                       waits until the file stops growing, logs it
+  -> extraction/extract.py (extract_text)            PDF -> raw text, "digital" or "vision"
+  -> llm/extract_invoice.py (extract_invoice)        raw text -> 6 fields with confidence + status
+  -> approval/gate.py (check_gate, explain_problems) "auto_approved" or "pending" + reasons
+  -> db/ledger.py (insert_invoice)                   saves the row
+  -> /pending page (approval/app.py)                 human sees held invoices
+  -> Approve or Decline (approve_invoice / decline_invoice)
+  -> action_log table                                one line per click
+```
+
+Important: each arrow is a separate function today. Nothing chains them yet (section 9).
+
+## 3. File map
+
+| File | Job (one line) | Milestone |
+|---|---|---|
+| `watcher.py` | Watches `inbox/`, waits for a new file to stop growing, logs it | M1 |
+| `extraction/extract.py` | Gets text from a PDF; falls back to the vision API for scans | M2 |
+| `llm/extract_invoice.py` | Asks the model for the 6 fields, then fixes rule-breaking answers | M3 |
+| `db/ledger.py` | All SQL: tables, insert, totals, approve/decline, history | M4 (+M5) |
+| `approval/gate.py` | Decides auto-approve vs. hold, and writes the reasons | M5 |
+| `approval/app.py` | FastAPI web app: `/pending`, `/history`, approve/decline routes | M5 |
+| `test_gate.py` | 20 checks for `check_gate` and `explain_problems` | M5 |
+| `test_ledger.py` | 19 checks for `db/ledger.py`, on a temp database | M4 (+M5) |
+| `seed_demo.py` | Puts 4 fake pending invoices into the real database | M5 |
+| `.env` | Holds `OPENAI_API_KEY`. Never committed | M2 |
+| `.gitignore` | Keeps `.env`, `*.db`, `.venv/`, `inbox/`, `processed/` out of git | M1 |
+| `db/ledger.db` | The SQLite database file. Made by `init_db()` | M4 |
+
+## 4. The database
+
+| Table | One row means |
+|---|---|
+| `ledger` | One invoice: its fields, `status`, `problem_fields`, `problem_reasons` |
+| `field_confidence` | One field of one invoice: value, confidence, status (6 rows per invoice) |
+| `action_log` | One Approve or Decline click: which invoice, what action, when |
+
+`status` is `auto_approved`, `pending`, `approved` or `rejected`. Only `auto_approved` and `approved` count in totals.
+
+Three rules to remember:
+
+| Rule | Why |
+|---|---|
+| Money is stored in cents (`16114`, not `161.14`) | Whole numbers have no rounding errors. `to_cents()` uses `Decimal` |
+| `tax_cents` NULL means "unknown". `0` means "no tax" | Guessing 0 would hide a missing tax line |
+| Nothing is ever deleted | Decline sets `status = 'rejected'`. The row stays |
+
+## 5. Worked examples (today you call each function yourself)
+
+### A. Clean digital invoice -> auto_approved
+
+| Step | File and function | What happens | Result |
+|---|---|---|---|
+| 1 | `extract.py` `extract_text` | pdfplumber finds 50+ characters | `source = "digital"` |
+| 2 | `extract_invoice.py` `extract_invoice` | Model returns all 6 fields, `verified`, ~0.95 | `InvoiceExtraction` |
+| 3 | `gate.py` `check_gate` | Every gated field is `verified` and >= 0.85 | `("auto_approved", [])` |
+| 4 | `ledger.py` `insert_invoice` | Saves 1 `ledger` row + 6 `field_confidence` rows | Counts in totals. Never on `/pending` |
+
+### B. Tax never mentioned (like Halden & Pryce)
+
+| Step | File and function | What happens | Result |
+|---|---|---|---|
+| 1 | `extract_invoice` (prompt) | Prompt says: no explicit tax statement -> `missing` | `tax = None, 0.0, "missing"` |
+| 2 | `_guard_unsubstantiated_zero_tax` | If the model said `"0"` anyway and the text has no tax word, it is forced to `missing` | Safety net |
+| 3 | `check_gate` | `status == "missing"` is a problem | `("pending", ["tax"])` |
+| 4 | `explain_problems` | Rule 1: missing | `"Tax: not found on the document"` |
+| 5 | `insert_invoice` | `tax_cents` is NULL, reasons saved | Row is `pending` |
+| 6 | `app.py` `pending` | `build_field_cell` paints the tax cell light red, shows "unknown" | Reason shown in "Why held" |
+
+### C. "Not HST registered" (like Kowalczyk)
+
+| Step | File and function | What happens | Result |
+|---|---|---|---|
+| 1 | `extract_invoice` (prompt) | The text explicitly says there is no tax | `tax = "0", "verified"` |
+| 2 | `_guard_unsubstantiated_zero_tax` | Text contains "HST" and "registered", so the guard does nothing | `"0"` is kept |
+| 3 | `check_gate` | `verified` and high confidence | Passes |
+| 4 | `insert_invoice` | `tax_cents = 0` | Real zero, not unknown |
+
+Why it differs from B: in B the document is silent, so tax is unknown (NULL).
+In C the document says "no tax", so tax is a known 0.
+
+### D. No currency printed, billed in Canada
+
+The model guesses CAD from context, so `currency.status = "interpretation"`.
+`check_gate` has a special case for this. CAD passes only if all are true:
+`has_canadian_evidence(text)` (finds HST, GST, QST or an `RT0001`-style number),
+`not has_us_evidence(text)` (no "USA", "United States", or `TX 78702`-style ZIP),
+and confidence >= `CURRENCY_EVIDENCE_FLOOR` (0.5).
+
+| Case | `has_canadian_evidence` | `has_us_evidence` | Gate result | Reason saved |
+|---|---|---|---|---|
+| Vendor charges HST, conf 0.6 | True | False | Passes | none |
+| No tax number at all | False | False | Held: `currency` | `"Currency: guessed CAD, no Canadian tax number found"` |
+| US address in text | any | True | Held: `currency` | `"Currency: guessed CAD, but the text looks American"` |
+
+Any other guessed currency (like USD) is always held: `"Currency: guessed USD, not printed on the document"`.
+
+### E. Scanned photo
+
+| Step | File and function | What happens | Result |
+|---|---|---|---|
+| 1 | `_extract_digital_text` | pdfplumber finds under 50 characters | Too little text |
+| 2 | `_render_pdf_to_images` | pymupdf turns each page into a PNG at 200 DPI | Images |
+| 3 | `_extract_via_vision` | Sends the images to `gpt-4o`, asks for the text | `source = "vision"` |
+| 4 | `extract_invoice` | Adds `_VISION_CAVEAT` to the prompt: lower confidence, distrust digits | More `interpretation`, lower scores |
+| 5 | `insert_invoice` | `extraction_source = "vision"` | Saved with the source |
+
+### F. A human clicks Approve
+
+| Step | File and function | What happens | Result |
+|---|---|---|---|
+| 1 | Browser | The form sends `POST /approve/7` | Request to the app |
+| 2 | `app.py` `approve` | FastAPI turns `"7"` into the int `7` (not a number -> error 422) | Calls `approve_invoice(7)` |
+| 3 | `ledger.py` `_set_status_and_log` | `UPDATE ledger SET status = 'approved' WHERE ledger_id = 7 AND status = 'pending'` | 1 row changed |
+| 4 | same function | `INSERT INTO action_log (ledger_id, action)`, in the same transaction | Log line written |
+| 5 | `app.py` `approve` | `RedirectResponse("/pending?msg=approved", 303)` | Green "Approved!" box |
+
+Double-click: the second UPDATE finds no `pending` row, so `cursor.rowcount == 0`, no log line, redirect to `?msg=already_handled` (grey box).
+
+## 6. Who decides what
+
+| The model estimates | Code decides |
+|---|---|
+| Each field's `value` | `check_gate`: auto-approve or hold (`gate.py`) |
+| `confidence` (0.0 to 1.0) | `explain_problems`: the reason text (`gate.py`) |
+| `status`: verified / interpretation / missing | `_enforce_confidence_rules`: missing -> None and 0.0; interpretation capped at 0.9; clamp to 0-1 |
+| `category` from a fixed list | `_guard_unsubstantiated_zero_tax`: "0" tax with no tax word -> missing |
+| | `approve_invoice` / `decline_invoice`: only `pending` rows can change |
+
+## 7. Key settings
+
+| Setting | File | Value | Meaning |
+|---|---|---|---|
+| `THRESHOLD` | `approval/gate.py` | 0.85 | Below this, a field is held |
+| `CURRENCY_EVIDENCE_FLOOR` | `approval/gate.py` | 0.5 | Minimum confidence for a guessed CAD |
+| `INTERPRETATION_CONFIDENCE_CAP` | `llm/extract_invoice.py` | 0.9 | Max confidence for a guessed value |
+| `MIN_TEXT_LENGTH` | `extraction/extract.py` | 50 | Fewer characters -> use vision |
+| `RENDER_DPI` | `extraction/extract.py` | 200 | Image sharpness for vision |
+| `X_TOLERANCE` (`x_tolerance`) | `extraction/extract.py` | 5 | How far apart letters can be and still join into one word |
+| `temperature` | `llm/extract_invoice.py` | 0 | Same input -> (nearly) same answer |
+
+## 8. How to run it
+
+```bash
+source .venv/bin/activate                      # use the project's Python and libraries
+python -m uvicorn approval.app:app --reload    # web app at http://127.0.0.1:8000/pending
+python test_gate.py                            # gate checks
+python test_ledger.py                          # database checks (temp db, safe)
+python seed_demo.py                            # 4 fake pending invoices into the real db
+python watcher.py                              # watch inbox/ (only logs for now)
+```
+
+Schema changed (new column or table)? `rm db/ledger.db`, then restart. `CREATE TABLE IF NOT EXISTS` never adds columns
+to an old table. Warning: this deletes every saved invoice.
+
+## 9. Not built yet
+
+| Missing | Milestone |
+|---|---|
+| Fix page: correct a held field before approving | M5 (piece 4) |
+| Watcher calls the pipeline (it only logs "File stabilized" now) | M6 |
+| One function that chains extract -> LLM -> gate -> insert | M6 |
+| Moving files from `inbox/` to `processed/` (or a failed folder) | M6 |
+| Audit log of field edits (`action_log` only records Approve/Decline) | M7 |
+| A page for the totals (`totals_by_vendor`, `_by_month`, `_by_category` have no page) | M7 |
+| CSV export | M7 |
+| Evals: scoring extraction against known-correct invoices | M7 |
+| Local timezone display (times show as raw UTC, like `2026-11-02T14:03:22.123Z`) | M7 |
+| Login, and schema migrations (today: delete the db) | M7 |
+
+## 10. Glossary
+
+| Term | Meaning |
+|---|---|
+| Route | A URL plus a function that answers it, like `@app.get("/pending")` |
+| GET vs POST | GET reads a page. POST changes something (Approve uses POST) |
+| Transaction | Several SQL steps that all happen or none do (`with conn:`) |
+| NULL | SQL's "no value / unknown". Not the same as 0 or "" |
+| Confidence | The model's own 0.0-1.0 guess of how sure it is |
+| Gate | `check_gate`: the code rule that holds risky invoices |
+| Escape | `html.escape()` turns `<` into `&lt;` so database text cannot run as HTML |
+| Redirect | The server says "go to this other URL" (303 after a POST) |
+| Stub | A fake stand-in for testing, like passing your own `client` to `extract_invoice` |
+| venv | A private folder of Python and libraries just for this project (`.venv/`) |
