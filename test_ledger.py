@@ -24,7 +24,8 @@ from llm.extract_invoice import CategoryFieldValue, FieldValue, InvoiceExtractio
 
 def good_field(value):
     # A field that was read directly from the document with high confidence.
-    return FieldValue(value=value, confidence=0.95, status="verified")
+    # source_quote is "" because these tests do not check quotes.
+    return FieldValue(value=value, confidence=0.95, status="verified", source_quote="")
 
 
 def good_category():
@@ -76,9 +77,11 @@ halden_extraction = InvoiceExtraction(
     vendor=good_field("Halden & Pryce Studio"),
     date=good_field("2026-01-10"),
     amount=good_field("1234.56"),
-    tax=FieldValue(value=None, confidence=0.0, status="missing"),
+    tax=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 
 kowalczyk_extraction = InvoiceExtraction(
@@ -88,6 +91,8 @@ kowalczyk_extraction = InvoiceExtraction(
     tax=good_field("0"),
     currency=good_field("CAD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 
 harbour_grill_extraction = InvoiceExtraction(
@@ -97,6 +102,8 @@ harbour_grill_extraction = InvoiceExtraction(
     tax=good_field("18.54"),
     currency=good_field("CAD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 
 insert_invoice(halden_extraction, "halden.pdf", "digital", "pending", db_path)
@@ -147,7 +154,7 @@ show_check(5, "totals are grouped by currency", check_5_passed)
 # Check 6: rollback. Build an invoice with a bad field status (skipping
 # validation with model_construct) so the field_confidence insert fails.
 # The whole transaction should undo itself, including the ledger row.
-bad_vendor_field = FieldValue.model_construct(value="Bad Vendor", confidence=0.9, status="bogus")
+bad_vendor_field = FieldValue.model_construct(value="Bad Vendor", confidence=0.9, status="bogus", source_quote="")
 
 bad_extraction = InvoiceExtraction(
     vendor=bad_vendor_field,
@@ -156,6 +163,8 @@ bad_extraction = InvoiceExtraction(
     tax=good_field("10.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 
 rollback_source_file = "rollback_test.pdf"
@@ -180,10 +189,12 @@ show_check(6, "Rollback leaves no half-written invoice", check_6_passed)
 problem_extraction = InvoiceExtraction(
     vendor=good_field("Problem Co"),
     date=good_field("2026-05-01"),
-    amount=FieldValue(value="500.00", confidence=0.5, status="verified"),
-    tax=FieldValue(value=None, confidence=0.0, status="missing"),
+    amount=FieldValue(value="500.00", confidence=0.5, status="verified", source_quote=""),
+    tax=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 insert_invoice(
     problem_extraction,
@@ -220,10 +231,12 @@ show_check(7, "problem_fields is saved and read back correctly", check_7_passed)
 reasons_extraction = InvoiceExtraction(
     vendor=good_field("Reasons Co"),
     date=good_field("2026-05-02"),
-    amount=FieldValue(value="60.00", confidence=0.8, status="verified"),
-    tax=FieldValue(value=None, confidence=0.0, status="missing"),
+    amount=FieldValue(value="60.00", confidence=0.8, status="verified", source_quote=""),
+    tax=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 insert_invoice(
     reasons_extraction,
@@ -288,6 +301,8 @@ first_pending_extraction = InvoiceExtraction(
     tax=good_field("1.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 second_pending_extraction = InvoiceExtraction(
     vendor=good_field("Second In Line"),
@@ -296,6 +311,8 @@ second_pending_extraction = InvoiceExtraction(
     tax=good_field("2.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 
 insert_invoice(first_pending_extraction, "order_test_first.pdf", "digital", "pending", db_path)
@@ -351,6 +368,8 @@ approve_me_extraction = InvoiceExtraction(
     tax=good_field("5.00"),
     currency=good_field("CAD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 decline_me_extraction = InvoiceExtraction(
     vendor=good_field("Decline Me Ltd"),
@@ -359,6 +378,8 @@ decline_me_extraction = InvoiceExtraction(
     tax=good_field("7.50"),
     currency=good_field("CAD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 approve_me_id = insert_invoice(approve_me_extraction, "approve_me.pdf", "digital", "pending", db_path)
 decline_me_id = insert_invoice(decline_me_extraction, "decline_me.pdf", "digital", "pending", db_path)

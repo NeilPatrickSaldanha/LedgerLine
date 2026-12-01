@@ -6,6 +6,8 @@ from threading import Thread
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 
+from pipeline import process_file
+
 WATCH_DIR = "inbox"
 POLL_INTERVAL = 1
 MAX_WAIT = 60
@@ -45,6 +47,13 @@ class InboxHandler(FileSystemEventHandler):
                     path,
                     timestamp,
                 )
+
+                # Run the full pipeline on the file. A try/except means one
+                # bad file can never kill the watcher.
+                try:
+                    process_file(path)
+                except Exception:
+                    logger.exception("Pipeline crashed on %s", path)
                 return
 
             time.sleep(POLL_INTERVAL)

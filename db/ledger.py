@@ -403,3 +403,30 @@ def get_action_history(db_path: Path | str = DB_PATH) -> list[dict]:
         return history
     finally:
         conn.close()
+
+
+def vendor_was_approved(vendor: str | None, db_path: Path | str = DB_PATH) -> bool:
+    """True only if a human has approved an invoice from this vendor before.
+
+    Vendor names are compared ignoring upper/lower case and extra spaces at
+    the ends. Rows with status 'auto_approved' do NOT count.
+    """
+    # No vendor name means there is nothing to look up.
+    if vendor is None:
+        return False
+
+    # Clean up the name the same way for the search.
+    cleaned = vendor.strip().lower()
+    if cleaned == "":
+        return False
+
+    conn = get_connection(db_path)
+    try:
+        # Look for any ledger row from this vendor that a human approved.
+        row = conn.execute(
+            "SELECT COUNT(*) AS count FROM ledger WHERE lower(trim(vendor)) = ? AND status = 'approved'",
+            (cleaned,),
+        ).fetchone()
+        return row["count"] > 0
+    finally:
+        conn.close()

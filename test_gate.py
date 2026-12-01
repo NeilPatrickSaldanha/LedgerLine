@@ -6,7 +6,8 @@ from approval.gate import check_gate, explain_problems
 
 def good_field(value):
     # A field that was read directly from the document with high confidence.
-    return FieldValue(value=value, confidence=0.95, status="verified")
+    # source_quote is "" because these tests do not check quotes.
+    return FieldValue(value=value, confidence=0.95, status="verified", source_quote="")
 
 
 def good_category():
@@ -54,6 +55,8 @@ extraction_1 = InvoiceExtraction(
     tax=good_field("13.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_1 = check_gate(extraction_1, "Acme Corp invoice, total 100.00 USD")
 show_result(1, "All fields good, currency USD printed", result_1, ("auto_approved", []))
@@ -63,10 +66,12 @@ show_result(1, "All fields good, currency USD printed", result_1, ("auto_approve
 extraction_2 = InvoiceExtraction(
     vendor=good_field("Acme Corp"),
     date=good_field("2026-01-15"),
-    amount=FieldValue(value="100.00", confidence=0.80, status="verified"),
+    amount=FieldValue(value="100.00", confidence=0.80, status="verified", source_quote=""),
     tax=good_field("13.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_2 = check_gate(extraction_2, "Acme Corp invoice")
 show_result(2, "Amount confidence is 0.80", result_2, ("pending", ["amount"]))
@@ -77,9 +82,11 @@ extraction_3 = InvoiceExtraction(
     vendor=good_field("Acme Corp"),
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
-    tax=FieldValue(value=None, confidence=0.0, status="missing"),
+    tax=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_3 = check_gate(extraction_3, "Acme Corp invoice")
 show_result(3, "Tax is missing", result_3, ("pending", ["tax"]))
@@ -93,6 +100,8 @@ extraction_4 = InvoiceExtraction(
     tax=good_field("13.00"),
     currency=good_field("USD"),
     category=CategoryFieldValue(value="other", confidence=0.3, status="interpretation"),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_4 = check_gate(extraction_4, "Acme Corp invoice")
 show_result(4, "Category confidence is low (not gated)", result_4, ("auto_approved", []))
@@ -104,8 +113,10 @@ extraction_5 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="CAD", confidence=0.6, status="interpretation"),
+    currency=FieldValue(value="CAD", confidence=0.6, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_5 = check_gate(extraction_5, "HST Reg. 776012 8841 RT0001")
 show_result(5, "CAD guessed, Canadian tax number in text", result_5, ("auto_approved", []))
@@ -117,8 +128,10 @@ extraction_6 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="CAD", confidence=0.6, status="interpretation"),
+    currency=FieldValue(value="CAD", confidence=0.6, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_6 = check_gate(extraction_6, "Austin, TX 78702, USA")
 show_result(6, "CAD guessed, US address in text", result_6, ("pending", ["currency"]))
@@ -130,8 +143,10 @@ extraction_7 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="CAD", confidence=0.6, status="interpretation"),
+    currency=FieldValue(value="CAD", confidence=0.6, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_7 = check_gate(extraction_7, "Invoice for consulting services, total due 100.00")
 show_result(7, "CAD guessed, no clues in text", result_7, ("pending", ["currency"]))
@@ -143,8 +158,10 @@ extraction_8 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="USD", confidence=0.6, status="interpretation"),
+    currency=FieldValue(value="USD", confidence=0.6, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_8 = check_gate(extraction_8, "Invoice for consulting services")
 show_result(8, "USD guessed, low confidence", result_8, ("pending", ["currency"]))
@@ -154,11 +171,13 @@ show_result(8, "USD guessed, low confidence", result_8, ("pending", ["currency"]
 # in the order the gated fields are listed (date before amount)
 extraction_9 = InvoiceExtraction(
     vendor=good_field("Acme Corp"),
-    date=FieldValue(value=None, confidence=0.0, status="missing"),
-    amount=FieldValue(value="100.00", confidence=0.7, status="verified"),
+    date=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
+    amount=FieldValue(value="100.00", confidence=0.7, status="verified", source_quote=""),
     tax=good_field("13.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_9 = check_gate(extraction_9, "Acme Corp invoice")
 show_result(9, "Date missing and amount weak", result_9, ("pending", ["date", "amount"]))
@@ -168,10 +187,12 @@ show_result(9, "Date missing and amount weak", result_9, ("pending", ["date", "a
 extraction_10 = InvoiceExtraction(
     vendor=good_field("Acme Corp"),
     date=good_field("2026-01-15"),
-    amount=FieldValue(value="100.00", confidence=0.85, status="verified"),
+    amount=FieldValue(value="100.00", confidence=0.85, status="verified", source_quote=""),
     tax=good_field("13.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_10 = check_gate(extraction_10, "Acme Corp invoice")
 show_result(10, "Amount confidence is exactly 0.85", result_10, ("auto_approved", []))
@@ -183,8 +204,10 @@ extraction_11 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="USD", confidence=0.9, status="interpretation"),
+    currency=FieldValue(value="USD", confidence=0.9, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_11 = check_gate(extraction_11, "Invoice for consulting services")
 show_result(11, "USD guessed, high confidence (0.9)", result_11, ("pending", ["currency"]))
@@ -196,8 +219,10 @@ extraction_12 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="USD", confidence=0.95, status="verified"),
+    currency=FieldValue(value="USD", confidence=0.95, status="verified", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_12 = check_gate(extraction_12, "Invoice for consulting services")
 show_result(12, "USD printed, high confidence", result_12, ("auto_approved", []))
@@ -209,8 +234,10 @@ extraction_13 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="CAD", confidence=0.2, status="interpretation"),
+    currency=FieldValue(value="CAD", confidence=0.2, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_13 = check_gate(extraction_13, "HST Reg. 776012 8841 RT0001")
 show_result(13, "CAD guessed at 0.2, tax number in text", result_13, ("pending", ["currency"]))
@@ -222,8 +249,10 @@ extraction_14 = InvoiceExtraction(
     date=good_field("2026-01-15"),
     amount=good_field("100.00"),
     tax=good_field("13.00"),
-    currency=FieldValue(value="CAD", confidence=0.5, status="interpretation"),
+    currency=FieldValue(value="CAD", confidence=0.5, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 result_14 = check_gate(extraction_14, "HST Reg. 776012 8841 RT0001")
 show_result(14, "CAD guessed at 0.5, tax number in text", result_14, ("auto_approved", []))

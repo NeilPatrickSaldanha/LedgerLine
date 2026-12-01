@@ -9,7 +9,8 @@ from llm.extract_invoice import CategoryFieldValue, FieldValue, InvoiceExtractio
 
 def good_field(value):
     # A field that was read directly from the document with high confidence.
-    return FieldValue(value=value, confidence=0.95, status="verified")
+    # source_quote is "" because these tests do not check quotes.
+    return FieldValue(value=value, confidence=0.95, status="verified", source_quote="")
 
 
 def good_category():
@@ -24,10 +25,12 @@ inserted_count = 0
 extraction_1 = InvoiceExtraction(
     vendor=good_field("Acme Corp"),
     date=good_field("2026-01-15"),
-    amount=FieldValue(value="100.00", confidence=0.80, status="verified"),
+    amount=FieldValue(value="100.00", confidence=0.80, status="verified", source_quote=""),
     tax=good_field("13.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 insert_invoice(
     extraction_1,
@@ -44,9 +47,11 @@ extraction_2 = InvoiceExtraction(
     vendor=good_field("Beta LLC"),
     date=good_field("2026-02-10"),
     amount=good_field("200.00"),
-    tax=FieldValue(value=None, confidence=0.0, status="missing"),
+    tax=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 insert_invoice(
     extraction_2,
@@ -64,8 +69,10 @@ extraction_3 = InvoiceExtraction(
     date=good_field("2026-03-05"),
     amount=good_field("300.00"),
     tax=good_field("30.00"),
-    currency=FieldValue(value="USD", confidence=0.9, status="interpretation"),
+    currency=FieldValue(value="USD", confidence=0.9, status="interpretation", source_quote=""),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 insert_invoice(
     extraction_3,
@@ -80,11 +87,13 @@ inserted_count += 1
 # Demo invoice 4: vendor name has a script tag, to test HTML escaping.
 extraction_4 = InvoiceExtraction(
     vendor=good_field("<script>alert(1)</script>"),
-    date=FieldValue(value=None, confidence=0.0, status="missing"),
-    amount=FieldValue(value="400.00", confidence=0.5, status="verified"),
+    date=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
+    amount=FieldValue(value="400.00", confidence=0.5, status="verified", source_quote=""),
     tax=good_field("40.00"),
     currency=good_field("USD"),
     category=good_category(),
+    # subtotal is not part of this test, so it is marked missing.
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
 )
 insert_invoice(
     extraction_4,

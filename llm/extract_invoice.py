@@ -37,6 +37,10 @@ class FieldValue(BaseModel):
     value: str | None
     confidence: float
     status: Status
+    # NEW: the exact words copied from the invoice text, character for character
+    # (e.g. "$494.38"). It is "" when the field is missing. No default value,
+    # because OpenAI structured outputs needs every field to be required.
+    source_quote: str
 
 
 class CategoryFieldValue(BaseModel):
@@ -52,9 +56,14 @@ class InvoiceExtraction(BaseModel):
     tax: FieldValue
     currency: FieldValue
     category: CategoryFieldValue
+    # NEW: the amount before tax. Status is "missing" if the invoice has no
+    # subtotal line. It is not approval-gated and is not saved in the database.
+    subtotal: FieldValue
+
 
 _SYSTEM_PROMPT = """You are an invoice data extraction assistant. You will be given the raw \
-text of an invoice and must extract six fields: vendor, date, amount, tax, currency, and category.
+text of an invoice and must extract seven fields: vendor, date, amount, tax, currency, category, \
+and subtotal.
 
 For each field, return:
 - value: the extracted value as a string, or null if it cannot be determined
@@ -65,6 +74,13 @@ For each field, return:
 (e.g. category is not stated but implied by vendor/line items, or a date format was ambiguous)
   - "missing": the field could not be determined from the text at all (value should be null \
 and confidence should be 0.0)
+- source_quote: the exact words you copied from the invoice text for this field (see rules below)
+
+Rules for source_quote (category does not have one):
+- source_quote must be copied from the invoice text exactly, character for character. Never \
+retype, reformat, or fix it.
+- Keep it short: just the value and its label if needed (e.g. "Total: $494.38").
+- Use "" (an empty string) when the field is missing.
 
 Guidelines:
 - vendor: the company or person who issued the invoice / is being paid. If the vendor name in \
@@ -87,6 +103,7 @@ code or an unambiguous symbol/name tied to one currency (e.g. "CAD$", "C$", "US 
 printed on the document. Use status "interpretation" if you inferred it from context (e.g. a \
 bare "$" plus a Canadian vendor address, or the language/locale of the document) rather than an \
 explicit code or unambiguous symbol. Use status "missing" if there is no basis to determine it.
+- subtotal: the amount before tax. If the invoice does not show a subtotal, mark it "missing".
 - category: pick EXACTLY ONE label from this fixed list — no other value is allowed: \
 "software", "utilities", "telecom", "professional services", "repairs & maintenance", \
 "printing & marketing", "meals & dining", "office supplies", "travel", "other". If nothing on \
@@ -112,7 +129,8 @@ and lower confidence rather than "verified".
 """
 
 
-_FIELD_NAMES = ("vendor", "date", "amount", "tax", "currency", "category")
+# NEW: subtotal is included so the confidence/missing guard also checks it.
+_FIELD_NAMES = ("vendor", "date", "amount", "tax", "currency", "category", "subtotal")
 
 INTERPRETATION_CONFIDENCE_CAP = 0.9
 
@@ -135,7 +153,15 @@ def _enforce_confidence_rules(extraction: InvoiceExtraction) -> InvoiceExtractio
     for name in _FIELD_NAMES:
         field: FieldValue = getattr(extraction, name)
 
-        if field.status == "missing" and (field.value is not None or field.confidence != 0.0):
+        # NEW: category has no source_quote, so only check the quote on the other fields.
+        has_leftover_quote = False
+        if name != "category" and field.source_quote != "":
+            has_leftover_quote = True
+
+        # NEW: a missing field with a leftover quote also counts as a problem.
+        if field.status == "missing" and (
+            field.value is not None or field.confidence != 0.0 or has_leftover_quote
+        ):
             logger.warning(
                 "Field %r has status 'missing' but value=%r confidence=%r; forcing value=None confidence=0.0",
                 name,
@@ -144,6 +170,9 @@ def _enforce_confidence_rules(extraction: InvoiceExtraction) -> InvoiceExtractio
             )
             field.value = None
             field.confidence = 0.0
+            # NEW: a missing field has nothing to quote, so clear the quote too.
+            if name != "category":
+                field.source_quote = ""
 
         if field.status == "interpretation" and field.confidence > INTERPRETATION_CONFIDENCE_CAP:
             logger.warning(

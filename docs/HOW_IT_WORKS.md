@@ -173,15 +173,26 @@ to an old table. Warning: this deletes every saved invoice.
 | Missing | Milestone |
 |---|---|
 | Fix page: correct a held field before approving | M5 (piece 4) |
-| Watcher calls the pipeline (it only logs "File stabilized" now) | M6 |
-| One function that chains extract -> LLM -> gate -> insert | M6 |
-| Moving files from `inbox/` to `processed/` (or a failed folder) | M6 |
 | Audit log of field edits (`action_log` only records Approve/Decline) | M7 |
 | A page for the totals (`totals_by_vendor`, `_by_month`, `_by_category` have no page) | M7 |
 | CSV export | M7 |
 | Evals: scoring extraction against known-correct invoices | M7 |
 | Local timezone display (times show as raw UTC, like `2026-11-02T14:03:22.123Z`) | M7 |
 | Login, and schema migrations (today: delete the db) | M7 |
+
+## 9b. Automatic pipeline (built)
+
+**Flow:** a PDF lands in `inbox/` -> `watcher.py` waits until the file stops growing -> `pipeline.process_file` runs `extract_text` -> `extract_invoice` -> `decide` -> `insert_invoice` -> the file moves to `processed/`. If anything breaks, the file moves to `failed/` and the watcher keeps running. Non-PDFs go to `failed/`; hidden files are ignored.
+
+**Decision (`approval/decide.py`):** first the old gate (`check_gate`). If it passes, the 5 auto rules (`approval/auto_rules.py`) must all pass too, otherwise the invoice goes to the pending page with every reason listed:
+
+1. **Digital only:** scans and photos always need a human.
+2. **Source check:** vendor, date, amount, tax, currency and subtotal must each have a `source_quote` found in the PDF text (case and spacing ignored). For amount, tax and subtotal the value must also appear inside the quote.
+3. **Math:** subtotal + tax must equal amount.
+4. **Own name:** the vendor must not be your own business (`OWN_BUSINESS_NAMES`).
+5. **Known vendor:** a human must have approved this vendor before. `auto_approved` rows do not count.
+
+**Config switch (`config.py`):** `AUTO_APPROVE_ENABLED = False` sends everything to a human.
 
 ## 10. Glossary
 
