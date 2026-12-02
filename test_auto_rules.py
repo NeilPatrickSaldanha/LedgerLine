@@ -3,7 +3,8 @@
 import os
 import tempfile
 
-from approval.auto_rules import check_auto_rules
+from approval.auto_rules import check_auto_rules, parse_money_text
+from decimal import Decimal
 from db.ledger import init_db, insert_invoice
 from llm.extract_invoice import CategoryFieldValue, FieldValue, InvoiceExtraction
 
@@ -27,16 +28,17 @@ def missing_field():
 
 
 def make_extraction(vendor="Acme Corp", vendor_quote="Acme Corp", amount="113.00",
-                    amount_quote="$113.00", tax="13.00", subtotal=None):
+                    amount_quote="$113.00", tax="13.00", subtotal=None, date_quote="2026-01-15",
+                    date_value="2026-01-15", currency="USD", currency_quote="USD"):
     # Build a fake extraction. By default every rule passes.
     if subtotal is None:
         subtotal = field("100.00", "$100.00")
     return InvoiceExtraction(
         vendor=field(vendor, vendor_quote),
-        date=field("2026-01-15", "2026-01-15"),
+        date=field(date_value, date_quote),
         amount=field(amount, amount_quote),
         tax=field(tax, "$13.00"),
-        currency=field("USD", "USD"),
+        currency=field(currency, currency_quote),
         category=CategoryFieldValue(value="software", confidence=0.95, status="verified"),
         subtotal=subtotal,
     )
@@ -144,5 +146,132 @@ show_result(12, "Amount value does not match its quote",
 show_result(13, "Empty quote",
             check_auto_rules(make_extraction(vendor_quote=""), TEXT, "digital", temp_db),
             (False, ["Vendor: no quote from the PDF text"]))
+
+# Test 14: a brand new vendor passes when assume_known_vendor is True.
+show_result(14, "assume_known_vendor skips the known-vendor rule",
+            check_auto_rules(make_extraction(vendor="Brand New LLC", vendor_quote="Brand New LLC"),
+                             new_text, "digital", temp_db, assume_known_vendor=True),
+            (True, []))
+
+# Date ambiguity tests. The invoice text and the date quote both use the
+# written date; the stored date value stays the same.
+AMBIGUOUS_REASON = "Date is ambiguous: could be day/month or month/day"
+
+
+def run_date_test(date_text, date_value):
+    # Put the date as written into the text, quote it, and run the rules.
+    # date_value is the YYYY-MM-DD the model would have extracted from it.
+    date_invoice_text = TEXT.replace("2026-01-15", date_text)
+    return check_auto_rules(
+        make_extraction(date_quote=date_text, date_value=date_value), date_invoice_text, "digital", temp_db
+    )
+
+
+# Test 15: 03/04/26 could be March 4 or April 3, so it fails.
+show_result(15, "Ambiguous date 03/04/26", run_date_test("03/04/26", "2026-03-04"), (False, [AMBIGUOUS_REASON]))
+
+# Test 16: the first number is above 12, so it must be the day.
+show_result(16, "Date 26/02/2026 is fine", run_date_test("26/02/2026", "2026-02-26"), (True, []))
+
+# Test 17: year first is not ambiguous.
+show_result(17, "Date 2026-03-04 is fine", run_date_test("2026-03-04", "2026-03-04"), (True, []))
+
+# Test 18: both numbers are the same, so either reading gives the same date.
+show_result(18, "Date 06/06/26 is fine", run_date_test("06/06/26", "2026-06-06"), (True, []))
+
+# Test 19: a written-out month is not ambiguous.
+show_result(19, "Date March 14, 2026 is fine", run_date_test("March 14, 2026", "2026-03-14"), (True, []))
+
+# Test 20: other separators and single-digit numbers are caught too.
+show_result(20, "Ambiguous date 3.4.2026 (dots)", run_date_test("3.4.2026", "2026-04-03"), (False, [AMBIGUOUS_REASON]))
+# (This layout is not in the list of readable date formats, so the date
+# also "could not be read" and a person checks it either way.)
+show_result(21, "Ambiguous date 03-04-26 (dashes)", run_date_test("03-04-26", "2026-03-04"),
+            (False, [AMBIGUOUS_REASON, "Date: could not read the date in its quote"]))
+
+# Test 22: a first number of 13 or more can only be a day.
+show_result(22, "Date 13/04/26 is fine", run_date_test("13/04/26", "2026-04-13"), (True, []))
+
+# Value-agrees-with-quote tests. assume_known_vendor=True keeps the
+# known-vendor rule out of the way so only the new rules are tested.
+def run_agree_test(extraction, invoice_text=TEXT):
+    return check_auto_rules(extraction, invoice_text, "digital", temp_db, assume_known_vendor=True)
+
+
+# Test 23: the vendor was changed but the old quote is still there.
+show_result(23, "Vendor changed, old quote kept",
+            run_agree_test(make_extraction(vendor="Beta Corp", vendor_quote="Acme Corp")),
+            (False, ["Vendor: value does not match its quote"]))
+
+# Test 24: a vendor that differs only by punctuation passes.
+show_result(24, "Vendor with different punctuation",
+            run_agree_test(make_extraction(vendor="ACME, Corp.", vendor_quote="Acme Corp")),
+            (True, []))
+
+# Test 25: the currency was swapped but the quote still says USD.
+show_result(25, "Currency swapped, verified",
+            run_agree_test(make_extraction(currency="CAD", currency_quote="USD")),
+            (False, ["Currency: value does not match its quote"]))
+
+# Test 26: "Canadian dollars" is a known way to write CAD.
+canadian_text = TEXT.replace("USD", "Canadian dollars")
+show_result(26, "Canadian dollars quote for CAD",
+            run_agree_test(make_extraction(currency="CAD", currency_quote="Canadian dollars"), canadian_text),
+            (True, []))
+
+# Test 27: the date was shifted but the quote still shows the old date.
+show_result(27, "Date shifted",
+            run_agree_test(make_extraction(date_value="2026-02-14")),
+            (False, ["Date: value does not match its quote"]))
+
+# Test 28: a label in front of the date is fine.
+label_text = TEXT.replace("2026-01-15", "Date: March 14, 2026")
+show_result(28, "Date: March 14, 2026 for 2026-03-14",
+            run_agree_test(make_extraction(date_quote="Date: March 14, 2026", date_value="2026-03-14"), label_text),
+            (True, []))
+
+# Test 29: day.month.year with dots.
+dots_text = TEXT.replace("2026-01-15", "27.05.2026")
+show_result(29, "27.05.2026 for 2026-05-27",
+            run_agree_test(make_extraction(date_quote="27.05.2026", date_value="2026-05-27"), dots_text),
+            (True, []))
+
+# Test 30: a quote with no readable date in it.
+spring_text = TEXT.replace("2026-01-15", "sometime in spring")
+show_result(30, "Unreadable date quote",
+            run_agree_test(make_extraction(date_quote="sometime in spring"), spring_text),
+            (False, ["Date: could not read the date in its quote"]))
+
+# Test 31: a guessed currency (interpretation) is left to the gate, not this rule.
+guessed = make_extraction(currency="CAD", currency_quote="USD")
+guessed.currency.status = "interpretation"
+show_result(31, "Guessed currency is not checked against its quote",
+            run_agree_test(guessed), (True, []))
+
+# Money format tests: reading a number out of text.
+show_result(32, "parse_money_text reads $1,234.56", parse_money_text("$1,234.56"), Decimal("1234.56"))
+show_result(33, "parse_money_text reads TOTAL 115.78", parse_money_text("TOTAL 115.78"), Decimal("115.78"))
+show_result(34, "parse_money_text reads 1 416,00 (European, with euro sign)", parse_money_text("1 416,00 \u20ac"), Decimal("1416.00"))
+show_result(35, "parse_money_text reads 1.416,00 (European)", parse_money_text("1.416,00"), Decimal("1416.00"))
+show_result(36, "parse_money_text with no number gives None", parse_money_text("Total due"), None)
+
+# Through the rules: a big amount with a thousands comma passes.
+big_text = "Acme Corp\nInvoice date: 2026-01-15\nSubtotal: $1,000.00\nTax: $234.56\nTotal: $1,234.56 USD\n"
+big = make_extraction(amount="1234.56", amount_quote="$1,234.56", tax="234.56",
+                      subtotal=field("1000.00", "$1,000.00"))
+big.tax.source_quote = "$234.56"
+show_result(37, "Quote $1,234.56 matches value 1234.56", run_agree_test(big, big_text), (True, []))
+
+# Through the rules: an amount quote with no number in it fails.
+no_number_text = TEXT.replace("Total: $113.00 USD", "Total due 113.00 USD")
+show_result(38, "Amount quote with no number fails",
+            run_agree_test(make_extraction(amount_quote="Total due"), no_number_text),
+            (False, ["Amount: value does not match its quote"]))
+
+# A quote with a rate before the amount: the amount is still found.
+rate_text = TEXT.replace("Tax: $13.00", "TVA 20 % 13,00")
+rate_extraction = make_extraction()
+rate_extraction.tax.source_quote = "TVA 20 % 13,00"
+show_result(39, "Quote 'TVA 20 % 13,00' matches tax 13.00", run_agree_test(rate_extraction, rate_text), (True, []))
 
 print(f"{passed_count} of {total_count} passed")

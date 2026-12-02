@@ -81,6 +81,21 @@ PAGE_STYLE = """
         padding: 12px 18px;
         border-radius: 8px;
         font-weight: bold;
+        /* A starting height to shrink from, and a CSS-only animation: wait 5s,
+           then fade out and collapse over 0.5s. "forwards" keeps the final state. */
+        max-height: 200px;
+        animation: banner-disappear 0.5s ease 5s forwards;
+    }
+    @keyframes banner-disappear {
+        to {
+            opacity: 0;
+            max-height: 0;
+            margin-top: 0;
+            padding-top: 0;
+            padding-bottom: 0;
+            border-width: 0;
+            overflow: hidden;
+        }
     }
     .banner-green { background-color: var(--green-soft); color: var(--green); border: 1px solid var(--green); }
     .banner-red { background-color: var(--red-soft); color: var(--red); border: 1px solid var(--red); }
@@ -158,6 +173,8 @@ PAGE_STYLE = """
     .why-box ul { margin: 6px 0 0 0; padding-left: 20px; }
     .meta { color: var(--muted); font-size: 14px; margin-bottom: 16px; overflow-wrap: anywhere; }
 
+    .file-link { color: var(--blue); font-weight: 600; }
+
     /* Buttons */
     .button-row { display: flex; flex-wrap: wrap; gap: 12px; }
     .button-row form { margin: 0; }
@@ -222,6 +239,8 @@ PAGE_STYLE = """
     }
     th, td { padding: 12px 14px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
     th { background-color: var(--bg); color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; }
+    /* History table: the "Invoice" header and the Amount cells (amount + currency) stay on one line */
+    th:nth-child(2), td:nth-child(2), td:nth-child(4) { white-space: nowrap; }
 
     /* Narrow windows: table rows turn into stacked blocks */
     @media (max-width: 640px) {

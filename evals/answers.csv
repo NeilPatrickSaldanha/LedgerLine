@@ -1,0 +1,22 @@
+file,vendor,date,amount,tax,currency,notes
+doc_01_Northfield_Analytics_SaaS_Invoice.pdf,Northfield Analytics Inc.,2026-03-14,494.38,56.88,CAD,currency printed
+doc_02_Bistro_Kensington_Restaurant_Receipt.pdf,BISTRO KENSINGTON,2026-02-27,88.71,10.21,CAD,currency inferred; total is before the blank tip line
+doc_03_Delgado_Electric_Contractor_Invoice.pdf,Delgado Electric Ltd.,2026-01-14,1876.20,89.34,CAD,"currency inferred (Alberta, GST); tax is GST 5%"
+doc_04_Lakeshore_Hydro_Utility_Statement.pdf,Lakeshore Hydro Distribution Inc.,2026-03-02,331.55,38.14,CAD,currency inferred; bill date used; Balance Due is the total
+doc_05_SWorks_Office_Supply_Retail_Receipt.pdf,S'WORKS OFFICE SPLY #0087,2026-02-26,115.78,13.32,CAD,currency inferred; date printed DD/MM/YYYY; abbreviated store name
+doc_06_Halden_Pryce_Studio_USD_Freelance_Invoice.pdf,HALDEN & PRYCE STUDIO LLC,2026-02-09,1234.56,,USD,currency printed; no tax shown; letter-spaced header
+doc_07_Atelier_Moreau_EUR_Invoice.pdf,Atelier Moreau SARL,2026-05-27,1416.00,236.00,EUR,currency printed; European date 27.05.2026 and decimal commas; TOTAL TTC is the total
+doc_08_Spark_Desk_Coworking_Invoice.pdf,SPARK DESK,2026-02-01,733.20,83.20,CAD,currency inferred; MATH ERROR ON DOCUMENT: 640.00 + 83.20 = 723.20 but printed total is 733.20; math check should hold it
+doc_09_Greenline_Landscaping_Invoice.pdf,GREENLINE LANDSCAPING,2026-04-18,794.00,,CAD,currency inferred; NO TOTAL LINE and no tax shown; subtotal 794.00 used as amount
+doc_10_Casa_Verde_Catering_Invoice.pdf,Casa Verde Catering,2026-04-03,482.51,55.51,CAD,AMBIGUOUS_DATE: 03/04/26 is Mar 4 or Apr 3 (DD/MM assumed); currency printed (Canadian dollars)
+doc_11_Cloudpine_Hosting_Payment_Receipt.pdf,Cloudpine Hosting Inc.,2026-01-22,3807.25,438.00,CAD,currency printed; payment receipt
+doc_12_Maple_Ridge_Supply_Wholesale_Invoice.pdf,MAPLE RIDGE SUPPLY LTD.,2026-03-09,586.33,62.83,CAD,currency inferred (BC); tax = GST 26.18 + PST 36.65; two tax lines
+doc_13_Pixel_Grain_Design_Invoice.pdf,Pixel & Grain Design Co.,2026-02-11,1621.55,186.55,CAD,currency inferred; invoice number INV-20417 is the same as doc_04
+doc_14_Kessler_Wong_CPA_Invoice.pdf,KESSLER WONG CPA PROFESSIONAL CORPORATION,2026-01-31,1700.85,188.50,CAD,currency inferred; HST charged on fees only (not on disbursements)
+doc_15_Trafalgar_Auto_Clinic_RepairOrder.pdf,TRAFALGAR AUTO CLINIC,2026-03-03,601.16,69.16,CAD,currency inferred; date in and date out are the same day
+doc_16_Northbeam_Coffee_SCAN.pdf,NORTHBEAM COFFEE ROASTERS,2026-05-06,15.20,1.75,CAD,AMBIGUOUS_DATE: 06/05/26 is May 6 or Jun 5 (DD/MM assumed); currency inferred; scan with perspective tilt
+doc_17_Kowalczyk_Handyman_SCAN.pdf,D. Kowalczyk Handyman & Prop. Svc,2026-02-18,387.50,0,CAD,currency inferred; noisy scan; says Not HST registered so tax is 0
+doc_18_NorthLink_Telecom_SCAN.pdf,NorthLink Mobile & Internet,2026-03-15,261.49,30.08,CAD,currency inferred; statement date used; scan with tilt
+doc_19_LedgerOak_PrintCo_SCAN_Faxed.pdf,LEDGER & OAK PRINT CO.,2026-03-20,285.89,32.89,CAD,currency inferred; very noisy fax scan
+doc_20_Harbour_Grill_PHOTO_Receipt.pdf,HARBOUR GRILL & OYSTER HOUSE,2026-03-13,161.14,18.54,CAD,currency inferred; photo of receipt on a table; HST line has no rate
+doc_21_Bellwether_Piano_PHOTO_Invoice.pdf,Bellwether Piano Services,2026-04-02,247.50,,CAD,currency inferred (only $ printed); no tax shown; photo with glare

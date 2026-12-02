@@ -10,3 +10,4 @@ __pycache__/
 .DS_Store
 synthetic_invoices/
 duplicates/
+evals/results.json

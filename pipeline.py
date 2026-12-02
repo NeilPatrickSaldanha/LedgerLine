@@ -27,18 +27,24 @@ DUPLICATES_DIR = os.path.join(PROJECT_ROOT, "duplicates")
 init_db()
 
 
-def move_file(path, folder):
-    # Move the file into the folder, creating the folder if needed.
-    os.makedirs(folder, exist_ok=True)
+def unique_target(path, folder):
+    # Work out where a file would be moved to inside the folder. If that
+    # name is taken, add a timestamp so nothing is overwritten.
     name = os.path.basename(path)
     target = os.path.join(folder, name)
 
-    # If that name is taken, add a timestamp so nothing is overwritten.
     if os.path.exists(target):
         stamp = time.strftime("%Y%m%d-%H%M%S")
         base, ext = os.path.splitext(name)
         target = os.path.join(folder, f"{base}-{stamp}{ext}")
 
+    return target
+
+
+def move_file(path, folder):
+    # Move the file into the folder, creating the folder if needed.
+    os.makedirs(folder, exist_ok=True)
+    target = unique_target(path, folder)
     shutil.move(path, target)
 
 
@@ -86,7 +92,13 @@ def process_file(path):
         # Step 3: decide auto-approve or human review.
         status, problem_fields, reasons = decide(extraction, text, source)
 
-        # Step 4: save the row.
+        # Step 4: work out the final path in processed/ first, so the row can
+        # remember it. It is saved relative to the project root.
+        os.makedirs(PROCESSED_DIR, exist_ok=True)
+        final_path = unique_target(path, PROCESSED_DIR)
+        stored_path = os.path.relpath(final_path, PROJECT_ROOT)
+
+        # Save the row.
         insert_invoice(
             extraction,
             name,
@@ -95,10 +107,11 @@ def process_file(path):
             problem_fields=problem_fields,
             problem_reasons=reasons,
             file_hash=file_hash,
+            stored_path=stored_path,
         )
 
-        # Step 5: file is done, move it to processed/.
-        move_file(path, PROCESSED_DIR)
+        # Step 5: file is done, move it to the path we just saved.
+        shutil.move(path, final_path)
 
         # One summary line.
         if status == "auto_approved":

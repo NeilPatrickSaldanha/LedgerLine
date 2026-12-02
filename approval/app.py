@@ -1,9 +1,10 @@
 import html
 
 from fastapi import FastAPI, Form
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
 from approval.fix_form import CATEGORY_LIST, validate_fix_form
+from approval.files import resolve_invoice_file
 from approval.gate import THRESHOLD
 from approval.ui import badge, local_time, page
 from db.ledger import (
@@ -13,6 +14,7 @@ from db.ledger import (
     get_action_history,
     get_last_action,
     get_pending_invoices,
+    get_stored_path,
     init_db,
 )
 
@@ -261,10 +263,17 @@ def build_invoice_card(invoice):
         + "</div>"
     )
 
-    # Muted line: source file name and when it started waiting.
+    # Muted line: source file name, a "View invoice" link (only if the file
+    # was saved), and when it started waiting.
+    link_html = ""
+    if invoice["stored_path"]:
+        link_html = (
+            f" · <a class='file-link' href='/file/{html.escape(str(invoice['ledger_id']))}' "
+            "target='_blank' rel='noopener'>View invoice</a>"
+        )
     meta_html = (
         "<div class='meta'>"
-        f"{html.escape(str(invoice['source_file']))} · Waiting since {local_time(invoice['created_at'])}"
+        f"{html.escape(str(invoice['source_file']))}{link_html} · Waiting since {local_time(invoice['created_at'])}"
         "</div>"
     )
 
@@ -299,11 +308,19 @@ def history():
             if action.get("details"):
                 details_html = f"<div class='muted small'>{html.escape(str(action['details']))}</div>"
 
+            # The vendor name opens the PDF in a new tab, if a file was saved.
+            vendor_html = build_vendor_html(action["vendor"])
+            if action["stored_path"]:
+                vendor_html = (
+                    f"<a class='file-link' href='/file/{html.escape(str(action['ledger_id']))}' "
+                    f"target='_blank' rel='noopener'>{vendor_html}</a>"
+                )
+
             rows_html += (
                 "<tr>"
                 f"<td>{local_time(action['created_at'])}</td>"
                 f"<td>#{html.escape(str(action['ledger_id']))}</td>"
-                f"<td><b>{build_vendor_html(action['vendor'])}</b>{details_html}</td>"
+                f"<td><b>{vendor_html}</b>{details_html}</td>"
                 f"<td>{build_amount_html(action['amount_cents'], action['currency'])}</td>"
                 f"<td>{build_action_badge(action['action'])}</td>"
                 "</tr>"
@@ -493,3 +510,19 @@ def fix_save(
     if fix_invoice(ledger_id, clean_values):
         return RedirectResponse("/pending?msg=fixed", status_code=303)
     return RedirectResponse("/pending?msg=nochange", status_code=303)
+
+
+@app.get("/file/{ledger_id}")
+def show_file(ledger_id: int):
+    # Look the path up by id (the browser never sends a path), check it is
+    # safe, and show the PDF inline in the browser.
+    stored_path = get_stored_path(ledger_id)
+    real_path = resolve_invoice_file(stored_path)
+
+    if real_path is None:
+        body_html = (
+            "<div class='empty-card'>File not found.</div>"
+        )
+        return HTMLResponse(page("File not found", "pending", body_html), status_code=404)
+
+    return FileResponse(real_path, media_type="application/pdf")

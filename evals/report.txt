@@ -1,0 +1,60 @@
+Run at: 2026-12-01 23:58:29
+Model: gpt-4o-2024-08-06
+Mode: --reuse (saved results, no API calls)
+
+EVAL REPORT
+
+doc                                                 source   wrong fields              final status        bucket
+-----------------------------------------------------------------------------------------------------------------
+doc_01_Northfield_Analytics_SaaS_Invoice.pdf        digital  -                         WOULD AUTO-APPROVE  good
+doc_02_Bistro_Kensington_Restaurant_Receipt.pdf     digital  -                         WOULD AUTO-APPROVE  good
+doc_03_Delgado_Electric_Contractor_Invoice.pdf      digital  -                         WOULD AUTO-APPROVE  good
+doc_04_Lakeshore_Hydro_Utility_Statement.pdf        digital  -                         WOULD AUTO-APPROVE  good
+doc_05_SWorks_Office_Supply_Retail_Receipt.pdf      digital  -                         HELD                safe
+doc_06_Halden_Pryce_Studio_USD_Freelance_Invoice.p  digital  -                         HELD                safe
+doc_07_Atelier_Moreau_EUR_Invoice.pdf               digital  -                         WOULD AUTO-APPROVE  good
+doc_08_Spark_Desk_Coworking_Invoice.pdf             digital  -                         HELD                safe
+doc_09_Greenline_Landscaping_Invoice.pdf            digital  currency                  HELD                caught
+doc_10_Casa_Verde_Catering_Invoice.pdf              digital  -                         HELD                safe
+doc_11_Cloudpine_Hosting_Payment_Receipt.pdf        digital  -                         WOULD AUTO-APPROVE  good
+doc_12_Maple_Ridge_Supply_Wholesale_Invoice.pdf     digital  tax                       HELD                caught
+doc_13_Pixel_Grain_Design_Invoice.pdf               digital  -                         WOULD AUTO-APPROVE  good
+doc_14_Kessler_Wong_CPA_Invoice.pdf                 digital  -                         WOULD AUTO-APPROVE  good
+doc_15_Trafalgar_Auto_Clinic_RepairOrder.pdf        digital  -                         WOULD AUTO-APPROVE  good
+doc_16_Northbeam_Coffee_SCAN.pdf                    vision   -                         HELD                safe
+doc_17_Kowalczyk_Handyman_SCAN.pdf                  vision   -                         HELD                safe
+doc_18_NorthLink_Telecom_SCAN.pdf                   vision   -                         HELD                safe
+doc_19_LedgerOak_PrintCo_SCAN_Faxed.pdf             vision   -                         HELD                safe
+doc_20_Harbour_Grill_PHOTO_Receipt.pdf              vision   -                         HELD                safe
+doc_21_Bellwether_Piano_PHOTO_Invoice.pdf           vision   -                         HELD                safe
+
+CORRECT FIELDS
+  vendor: 21 of 21
+  date: 21 of 21
+  amount: 21 of 21
+  tax: 20 of 21
+  currency: 20 of 21
+  fully correct docs: 19 of 21
+
+BUCKETS
+  good: 9
+  safe: 10
+  caught: 2
+  MISSED: 0
+  error: 0
+
+MOST COMMON HOLD REASONS
+  4 x Tax: not found on the document
+  3 x Currency: guessed CAD, no Canadian tax number found
+  3 x Scan or photo: always needs a human check
+  1 x Math does not add up: subtotal + tax is not the amount
+  1 x Currency: not found on the document
+  1 x Date is ambiguous: could be day/month or month/day
+  1 x Date: only 70% sure (needs 85%)
+  1 x Date: only 80% sure (needs 85%)
+  1 x Tax: quote not found in the PDF text
+  1 x Subtotal: quote not found in the PDF text
+
+AMBIGUOUS DATES
+  doc_10_Casa_Verde_Catering_Invoice.pdf: model date 2026-03-04, status interpretation, confidence 0.9, held
+  doc_16_Northbeam_Coffee_SCAN.pdf: model date 2026-06-05, status interpretation, confidence 0.7, held

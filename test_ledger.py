@@ -15,6 +15,7 @@ from db.ledger import (
     get_action_history,
     get_last_action,
     get_pending_invoices,
+    get_stored_path,
     init_db,
     insert_invoice,
     to_cents,
@@ -650,6 +651,21 @@ show_check(27, "action history includes the details text of a fix", check_27_pas
 
 fix_conn.close()
 os.remove(fix_db_path)
+
+
+# Check 28: stored_path is saved and can be read back.
+stored_id = insert_invoice(
+    first_pending_extraction, "stored.pdf", "digital", "pending",
+    db_path=history_db_path, stored_path="processed/stored.pdf",
+)
+check_28_passed = get_stored_path(stored_id, history_db_path) == "processed/stored.pdf"
+show_check(28, "stored_path is saved and read back", check_28_passed)
+
+
+# Check 29: insert_invoice without stored_path still works (it reads back as None),
+# and an unknown invoice id also gives None.
+check_29_passed = get_stored_path(no_hash_id, history_db_path) is None and get_stored_path(9999, history_db_path) is None
+show_check(29, "insert_invoice without stored_path works; unknown id gives None", check_29_passed)
 
 
 # Clean up the second temporary database file.

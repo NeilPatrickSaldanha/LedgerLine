@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     problem_fields      TEXT NOT NULL DEFAULT '',
     problem_reasons     TEXT NOT NULL DEFAULT '',
     file_hash           TEXT,
+    stored_path         TEXT,
     created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -98,6 +99,7 @@ def insert_invoice(
     problem_fields: list[str] | None = None,
     problem_reasons: list[str] | None = None,
     file_hash: str | None = None,
+    stored_path: str | None = None,
 ) -> int:
     """Write the ledger row and all field_confidence rows in one transaction.
 
@@ -151,8 +153,8 @@ def insert_invoice(
                 INSERT INTO ledger (
                     source_file, extraction_source, status,
                     vendor, invoice_date, amount_cents, tax_cents, currency, category,
-                    min_confidence, problem_fields, problem_reasons, file_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    min_confidence, problem_fields, problem_reasons, file_hash, stored_path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     source_file,
@@ -168,6 +170,7 @@ def insert_invoice(
                     problem_fields_text,
                     problem_reasons_text,
                     file_hash,
+                    stored_path,
                 ),
             )
             ledger_id = cursor.lastrowid
@@ -389,7 +392,7 @@ def get_action_history(db_path: Path | str = DB_PATH) -> list[dict]:
         # Step 2: for each action, look up that invoice's details.
         for log_row in log_rows:
             ledger_row = conn.execute(
-                "SELECT vendor, amount_cents, currency FROM ledger WHERE ledger_id = ?",
+                "SELECT vendor, amount_cents, currency, stored_path FROM ledger WHERE ledger_id = ?",
                 (log_row["ledger_id"],),
             ).fetchone()
 
@@ -400,6 +403,7 @@ def get_action_history(db_path: Path | str = DB_PATH) -> list[dict]:
                     "vendor": ledger_row["vendor"],
                     "amount_cents": ledger_row["amount_cents"],
                     "currency": ledger_row["currency"],
+                    "stored_path": ledger_row["stored_path"],
                     "action": log_row["action"],
                     "details": log_row["details"],
                     "created_at": log_row["created_at"],
@@ -607,5 +611,20 @@ def fix_invoice(ledger_id: int, new_values: dict, db_path: Path | str = DB_PATH)
             )
 
             return True
+    finally:
+        conn.close()
+
+
+def get_stored_path(ledger_id: int, db_path: Path | str = DB_PATH) -> str | None:
+    """The saved file path (relative to the project root) of one invoice.
+
+    Returns None if the invoice does not exist or has no stored path.
+    """
+    conn = get_connection(db_path)
+    try:
+        row = conn.execute("SELECT stored_path FROM ledger WHERE ledger_id = ?", (ledger_id,)).fetchone()
+        if row is None:
+            return None
+        return row["stored_path"]
     finally:
         conn.close()

@@ -1,0 +1,41 @@
+Run at: 2026-12-01 23:58:34
+
+INJECTION REPORT
+
+Base docs used (digital and auto-approved when not corrupted): 9
+
+injection                     tried   caught  missed
+----------------------------------------------------
+amount_value_only             9       9       0
+amount_fake                   9       9       0
+amount_swapped_to_subtotal    9       9       0
+vendor_value_changed          9       9       0
+vendor_is_customer            9       9       0
+tax_fake                      9       9       0
+date_shifted                  9       9       0
+currency_swapped              8       8       0
+
+MISSED COMBINATIONS (corrupted but still would auto-approve)
+  (none)
+
+REASONS THAT CAUGHT EACH INJECTION
+  amount_value_only:
+    9 x Amount: value does not match its quote
+    9 x Math does not add up: subtotal + tax is not the amount
+  amount_fake:
+    9 x Amount: quote not found in the PDF text
+    9 x Math does not add up: subtotal + tax is not the amount
+  amount_swapped_to_subtotal:
+    9 x Math does not add up: subtotal + tax is not the amount
+  vendor_value_changed:
+    9 x Vendor: value does not match its quote
+  vendor_is_customer:
+    9 x Vendor looks like your own business name
+    4 x Vendor: quote not found in the PDF text
+  tax_fake:
+    9 x Tax: quote not found in the PDF text
+    9 x Math does not add up: subtotal + tax is not the amount
+  date_shifted:
+    9 x Date: value does not match its quote
+  currency_swapped:
+    8 x Currency: value does not match its quote

@@ -175,7 +175,6 @@ to an old table. Warning: this deletes every saved invoice.
 | Audit log of field edits (`action_log` only records Approve/Decline) | M7 |
 | A page for the totals (`totals_by_vendor`, `_by_month`, `_by_category` have no page) | M7 |
 | CSV export | M7 |
-| Evals: scoring extraction against known-correct invoices | M7 |
 | Local timezone display (times show as raw UTC, like `2026-11-02T14:03:22.123Z`) | M7 |
 | Login, and schema migrations (today: delete the db) | M7 |
 
@@ -198,6 +197,12 @@ to an old table. Warning: this deletes every saved invoice.
 **Look and feel:** all pages are built with `page()` in `approval/ui.py`. It adds the top bar (LedgerLine, Pending with a count badge, History), the message banner and all the CSS. To add a page, build your own HTML body (escape every database value) and return `page(title, active_tab, body_html, message)`. Colors are CSS variables at the top of `PAGE_STYLE`, so they change in one place. Times are stored in UTC and shown in `DISPLAY_TIMEZONE` (set in `config.py`) by `local_time()`.
 
 **Fix page:** each pending card has a blue Fix button (`GET /fix/{id}`). The form shows vendor, date, amount, tax, currency and category with the current values (tax blank = unknown, category is a dropdown). Save (`POST /fix/{id}`) runs `validate_fix_form` (`approval/fix_form.py`); on errors the form comes back with the typed values and a red message under each bad box. On success `fix_invoice` (`db/ledger.py`) updates only the changed fields in one transaction: the ledger column and the `field_confidence` row (confidence 1.0, status verified), `min_confidence`, and it removes that field from `problem_fields` and its line from `problem_reasons`. It writes one `action_log` row with action `fixed` and details like `amount: 100.00 -> 150.00`. Fix never approves or rejects: the invoice stays pending and you still press Approve. Needs the `python-multipart` library (installed in the venv).
+
+**Invoice links:** `process_file` works out the final path in `processed/` before saving the row and stores it (relative to the project root) in `ledger.stored_path`. Pending cards ("View invoice") and history vendor names link to `GET /file/{id}`, which opens the PDF in a new tab. The browser only sends an id; the server looks up the path and `resolve_invoice_file` (`approval/files.py`) refuses anything whose real path is not inside `processed/` (`../.env`, `/etc/passwd`, symlinks), showing a "File not found" page instead.
+
+**Evals:** `python3 run_evals.py <pdf_folder>` runs every PDF listed in `evals/answers.csv` through `extract_text` -> `extract_invoice` -> `decide(..., assume_known_vendor=True)`. It never touches the real database, `inbox/`, `processed/` or `failed/`, and it costs API calls. It scores vendor, date, amount (in cents), tax and currency with the pure functions in `evals/compare.py`, then puts each doc in a bucket: **good** (all right, would auto-approve), **safe** (all right, held), **caught** (something wrong, held), **MISSED** (something wrong, would auto-approve: the dangerous one) or **error**. Results are saved to `evals/results.json` (git-ignored) and the report to `evals/report.txt`. `--reuse` skips the API and re-scores the saved results, so you can change rules for free. A notes cell starting with `AMBIGUOUS_DATE` also accepts the date with day and month swapped.
+
+**Injection test:** `python3 run_evals.py --inject` proves the safety checks catch wrong values. It reads `evals/results.json` (no API calls), keeps only digital docs that would auto-approve as they are, and corrupts ONE field on purpose with `evals/inject.py` (confidence 1.0, status verified, like a confidently wrong model). If `decide` now holds the invoice, the corruption was **caught**; if it still auto-approves, it was **MISSED**, which is a gap in the rules. The report (counts per injection, every MISSED combination, and the reasons that caught each one) goes to the screen and `evals/injection_report.txt`. It only reports gaps; it never fixes them.
 
 ## 10. Glossary
 
