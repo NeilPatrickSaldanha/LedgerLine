@@ -1,11 +1,15 @@
 import html
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from approval.fix_form import CATEGORY_LIST, validate_fix_form
+from approval.gate import THRESHOLD
+from approval.ui import badge, local_time, page
 from db.ledger import (
     approve_invoice,
     decline_invoice,
+    fix_invoice,
     get_action_history,
     get_last_action,
     get_pending_invoices,
@@ -17,132 +21,15 @@ app = FastAPI()
 # Make sure the ledger tables exist as soon as the app starts.
 init_db()
 
-
-# Plain CSS for the page. No external libraries, no JavaScript.
-PAGE_STYLE = """
-    body {
-        background-color: #e9e9e9;
-        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-        font-size: 18px;
-        color: #222;
-        padding: 24px;
-    }
-    .page-title {
-        font-size: 28px;
-        margin-bottom: 4px;
-    }
-    .page-subtitle {
-        color: #555;
-        margin-bottom: 20px;
-    }
-    table {
-        background-color: white;
-        border-collapse: collapse;
-        width: 100%;
-    }
-    th, td {
-        padding: 14px;
-        border: 1px solid #ddd;
-        text-align: left;
-        vertical-align: top;
-    }
-    th {
-        background-color: #222;
-        color: white;
-    }
-    .confidence {
-        font-size: 0.75em;
-        color: #777;
-        margin-top: 4px;
-    }
-    .missing {
-        color: #999;
-        font-style: italic;
-    }
-    .why-held {
-        color: #8b0000;
-        font-weight: bold;
-    }
-    .empty-box {
-        background-color: white;
-        border: 1px solid #ddd;
-        border-radius: 6px;
-        padding: 40px;
-        text-align: center;
-        max-width: 500px;
-        margin: 60px auto;
-    }
-    .message {
-        color: white;
-        font-weight: bold;
-        padding: 14px 18px;
-        border-radius: 6px;
-        margin-bottom: 20px;
-    }
-    .message-green { background-color: #2e7d32; }
-    .message-red { background-color: #c62828; }
-    .message-grey { background-color: #666; }
-    .layout {
-        display: flex;
-        gap: 20px;
-        align-items: flex-start;
-    }
-    .main-area {
-        flex: 1;
-    }
-    .side-panel {
-        width: 260px;
-        background-color: white;
-        border: 1px solid #ddd;
-        border-radius: 6px;
-        padding: 18px;
-    }
-    .side-panel h2 {
-        font-size: 20px;
-        margin-top: 0;
-    }
-    .side-panel div {
-        margin-bottom: 8px;
-    }
-    .action-form {
-        margin: 0 0 8px 0;
-    }
-    .big-button {
-        color: white;
-        font-size: 18px;
-        font-weight: bold;
-        border: none;
-        border-radius: 6px;
-        padding: 12px 20px;
-        width: 120px;
-        cursor: pointer;
-    }
-    .approve-button { background-color: #2e7d32; }
-    .decline-button { background-color: #c62828; }
-    .word-approved { color: #2e7d32; font-weight: bold; }
-    .word-declined { color: #c62828; font-weight: bold; }
-    .link-button {
-        display: inline-block;
-        background-color: #222;
-        color: white;
-        font-weight: bold;
-        text-decoration: none;
-        border-radius: 6px;
-        padding: 12px 18px;
-        margin-top: 12px;
-    }
-    .top-link {
-        margin-top: 0;
-        margin-bottom: 16px;
-    }
-"""
-
-# Fixed message texts. We never print the msg from the URL directly; we
-# only use it to pick one of these.
+# Fixed message texts and banner colors. We never print the msg from the URL
+# directly; we only use it to pick one of these.
 MESSAGES = {
-    "approved": ("Approved!", "message-green"),
-    "declined": ("Declined.", "message-red"),
-    "already_handled": ("This invoice was already handled.", "message-grey"),
+    "approved": ("Approved!", "green"),
+    "declined": ("Declined.", "red"),
+    "already_handled": ("This invoice was already handled.", "amber"),
+    "fixed": ("Fixed. Check it, then press Approve when you are ready.", "green"),
+    "nochange": ("Nothing was changed.", "amber"),
+    "already_decided": ("This invoice was already decided, so it can't be fixed.", "amber"),
 }
 
 
@@ -178,60 +65,16 @@ def field_display_name(field_name):
     return display_names.get(field_name, field_name)
 
 
-def build_why_held_html(problem_list, problem_reasons_text):
-    # If we have plain-English reasons, show each one on its own line.
-    # The reasons came from the database, so each one is escaped.
-    if problem_reasons_text:
-        reasons_html = ""
-        for reason in problem_reasons_text.split("\n"):
-            reasons_html += f'<div class="why-held">{html.escape(reason)}</div>'
-        return reasons_html
-
-    # Older rows have no reasons saved, so fall back to listing the problem
-    # fields in plain words, like "Amount, Tax".
-    if len(problem_list) == 0:
-        return ""
-
-    nice_names = []
-    for field_name in problem_list:
-        nice_names.append(field_display_name(field_name))
-
-    # Every piece here came from the database (problem_fields), so escape it
-    # before it goes into the page.
-    why_held_text = html.escape(", ".join(nice_names))
-    return f'<span class="why-held">{why_held_text}</span>'
-
-
-def confidence_percent_text(confidence):
-    # Turn a confidence like 0.80 into "80% sure".
-    percent = round(confidence * 100)
-    return f"{percent}% sure"
+def get_message(msg):
+    # Pick a known message for page(), or None for anything else.
+    if msg not in MESSAGES:
+        return None
+    return MESSAGES[msg]
 
 
 def build_missing_html():
-    return '<span class="missing">unknown</span>'
-
-
-def build_field_cell(field_name, value_html, confidence, problem_list):
-    # Every value_html passed in here must already be escaped by the
-    # caller, because it ultimately came from the database and we never
-    # trust database text as safe HTML on its own.
-    confidence_html = f'<div class="confidence">{confidence_percent_text(confidence)}</div>'
-    cell_content = value_html + confidence_html
-
-    if field_name in problem_list:
-        # Light red background to flag a field the approval gate didn't like.
-        return f'<td style="background-color: #fdd;">{cell_content}</td>'
-
-    return f"<td>{cell_content}</td>"
-
-
-def build_message_html(msg):
-    # Show a fixed message box for known msg values, nothing otherwise.
-    if msg not in MESSAGES:
-        return ""
-    text, css_class = MESSAGES[msg]
-    return f"<div class='message {css_class}'>{text}</div>"
+    # Italic grey "unknown" for a value we do not have.
+    return '<span class="unknown">unknown</span>'
 
 
 def build_vendor_html(vendor):
@@ -251,84 +94,188 @@ def build_amount_html(amount_cents, currency):
     if currency is None:
         currency_text = ""
     else:
-        currency_text = html.escape(str(currency))
-    return f"<b>{html.escape(amount_dollars)} {currency_text}</b>"
+        currency_text = " " + html.escape(str(currency))
+    return f"{html.escape(amount_dollars)}{currency_text}"
 
 
-def build_action_word_html(action):
-    # Green "Approved" or red "Declined".
+def build_action_badge(action):
+    # Colored badge for an action: Approved green, Fixed blue, else Declined red.
     if action == "approved":
-        return "<span class='word-approved'>Approved</span>"
-    return "<span class='word-declined'>Declined</span>"
+        return badge("Approved", "green")
+    if action == "fixed":
+        return badge("Fixed", "blue")
+    return badge("Declined", "red")
 
 
-def build_side_panel_html():
-    # The "Last action" panel. Every value here came from the database, so
-    # each one is escaped.
-    last_action = get_last_action()
+def build_source_badge(extraction_source, source_file):
+    # Digital / Scan / Photo badge. "digital" means the PDF had real text.
+    # Anything else was read by the vision model: a photo file is "Photo",
+    # a scanned PDF is "Scan".
+    if extraction_source == "digital":
+        return badge("Digital", "green")
 
-    if last_action is None:
-        return "<div class='side-panel'><h2>Last action</h2><div>No actions yet.</div></div>"
+    file_name = str(source_file).lower()
+    if file_name.endswith((".jpg", ".jpeg", ".png", ".heic")):
+        return badge("Photo", "amber")
+    return badge("Scan", "amber")
 
-    vendor_html = build_vendor_html(last_action["vendor"])
-    amount_html = build_amount_html(last_action["amount_cents"], last_action["currency"])
-    action_html = build_action_word_html(last_action["action"])
 
-    time_html = html.escape(str(last_action["created_at"]))
+def build_confidence_html(confidence):
+    # "xx% sure" in muted text. Under the gate threshold it turns red.
+    percent = round(confidence * 100)
+    css_class = "muted small"
+    if confidence < THRESHOLD:
+        css_class = "low small"
+    return f"<div class='{css_class}'>{percent}% sure</div>"
 
+
+def build_why_held_html(problem_list, problem_reasons_text):
+    # The amber "Why held" box, one bullet per reason. Reasons came from the
+    # database, so each one is escaped. Older rows have no saved reasons, so
+    # we fall back to the problem field names in plain words.
+    bullets_html = ""
+    if problem_reasons_text:
+        for reason in problem_reasons_text.split("\n"):
+            bullets_html += f"<li>{html.escape(reason)}</li>"
+    else:
+        for field_name in problem_list:
+            bullets_html += f"<li>{html.escape(field_display_name(field_name))}</li>"
+
+    if bullets_html == "":
+        return ""
+    return f"<div class='why-box'><b>Why held</b><ul>{bullets_html}</ul></div>"
+
+
+def build_grid_cell(field_name, label, value_html, confidence, problem_list):
+    # One small box in the field grid: label, value, "xx% sure".
+    # value_html must already be escaped by the caller.
+    css_class = "cell"
+    if field_name in problem_list:
+        css_class = "cell flagged"
     return (
-        "<div class='side-panel'>"
-        "<h2>Last action</h2>"
-        f"<div>{vendor_html}</div>"
-        f"<div>{amount_html}</div>"
-        f"<div>{action_html}</div>"
-        f"<div class='confidence'>{time_html}</div>"
+        f"<div class='{css_class}'>"
+        f"<div class='cell-label'>{html.escape(label)}</div>"
+        f"<div class='cell-value'>{value_html}</div>"
+        f"{build_confidence_html(confidence)}"
         "</div>"
     )
 
 
-def build_actions_cell(ledger_id):
-    # Two plain HTML forms that POST to the approve and decline routes.
-    # ledger_id is an int from the database, escaped anyway to be safe.
-    ledger_id_text = html.escape(str(ledger_id))
+def build_last_action_bar():
+    # The slim "Last action" bar. Every value is escaped.
+    last_action = get_last_action()
+
+    if last_action is None:
+        return (
+            "<div class='last-bar'><span class='muted'>No actions yet.</span>"
+            "<span class='spacer'><a href='/history'>View previous actions →</a></span></div>"
+        )
+
+    details_html = ""
+    if last_action.get("details"):
+        details_html = f"<span class='muted small'>{html.escape(str(last_action['details']))}</span>"
+
     return (
-        "<td>"
-        f"<form class='action-form' method='post' action='/approve/{ledger_id_text}'>"
-        "<button class='big-button approve-button' type='submit'>Approve</button>"
-        "</form>"
-        f"<form class='action-form' method='post' action='/decline/{ledger_id_text}'>"
-        "<button class='big-button decline-button' type='submit'>Decline</button>"
-        "</form>"
-        "</td>"
+        "<div class='last-bar'>"
+        "<span class='muted'>Last action:</span>"
+        f"<b>{build_vendor_html(last_action['vendor'])}</b>"
+        f"<span>{build_amount_html(last_action['amount_cents'], last_action['currency'])}</span>"
+        f"{build_action_badge(last_action['action'])}"
+        f"<span class='muted'>{local_time(last_action['created_at'])}</span>"
+        f"{details_html}"
+        "<span class='spacer'><a href='/history'>View previous actions →</a></span>"
+        "</div>"
     )
 
 
-def build_page(body_html, invoice_count, msg):
-    # Wrap the page content with the title, subtitle, message box, side
-    # panel, and style block.
-    if invoice_count == 1:
-        subtitle = "1 invoice waiting, oldest first"
+def build_button_row(ledger_id):
+    # Approve and Decline are small forms that POST to their routes.
+    # Fix is a plain link to the Fix page (GET), so it is not a form.
+    ledger_id_text = html.escape(str(ledger_id))
+    return (
+        "<div class='button-row'>"
+        f"<form method='post' action='/approve/{ledger_id_text}'>"
+        "<button class='btn btn-green' type='submit'>Approve</button></form>"
+        f"<a class='btn btn-blue' href='/fix/{ledger_id_text}'>Fix</a>"
+        f"<form method='post' action='/decline/{ledger_id_text}'>"
+        "<button class='btn btn-red' type='submit'>Decline</button></form>"
+        "</div>"
+    )
+
+
+def build_invoice_card(invoice):
+    # One card for one pending invoice. Every database value is escaped.
+    problem_list = get_problem_list(invoice["problem_fields"])
+    fields = invoice["fields"]
+
+    # Header: vendor on the left, amount + currency on the right. A flagged
+    # field gets a light red background.
+    vendor_class = "header-box"
+    if "vendor" in problem_list:
+        vendor_class = "header-box flagged"
+    amount_class = "header-box amount"
+    if "amount" in problem_list:
+        amount_class = "header-box amount flagged"
+
+    header_html = (
+        "<div class='card-header'>"
+        f"<div class='{vendor_class}'>"
+        f"<div class='vendor-name'>{build_vendor_html(invoice['vendor'])}</div>"
+        f"{build_confidence_html(fields['vendor']['confidence'])}</div>"
+        f"<div class='{amount_class}'>"
+        f"<div>{build_amount_html(invoice['amount_cents'], invoice['currency'])}</div>"
+        f"{build_confidence_html(fields['amount']['confidence'])}"
+        f"<div>{build_source_badge(invoice['extraction_source'], invoice['source_file'])}</div></div>"
+        "</div>"
+    )
+
+    # Grid of the other fields: date, tax, currency, category.
+    if invoice["invoice_date"] is None:
+        date_html = build_missing_html()
     else:
-        subtitle = f"{invoice_count} invoices waiting, oldest first"
+        date_html = html.escape(str(invoice["invoice_date"]))
+
+    # If tax_cents is NULL show "unknown", never 0.
+    tax_dollars = format_cents(invoice["tax_cents"])
+    if tax_dollars is None:
+        tax_html = build_missing_html()
+    else:
+        tax_html = html.escape(tax_dollars)
+
+    if invoice["currency"] is None:
+        currency_html = build_missing_html()
+    else:
+        currency_html = html.escape(str(invoice["currency"]))
+
+    if invoice["category"] is None:
+        category_html = build_missing_html()
+    else:
+        category_html = html.escape(str(invoice["category"]))
+
+    grid_html = (
+        "<div class='grid'>"
+        + build_grid_cell("date", "Date", date_html, fields["date"]["confidence"], problem_list)
+        + build_grid_cell("tax", "Tax", tax_html, fields["tax"]["confidence"], problem_list)
+        + build_grid_cell("currency", "Currency", currency_html, fields["currency"]["confidence"], problem_list)
+        + build_grid_cell("category", "Category", category_html, fields["category"]["confidence"], problem_list)
+        + "</div>"
+    )
+
+    # Muted line: source file name and when it started waiting.
+    meta_html = (
+        "<div class='meta'>"
+        f"{html.escape(str(invoice['source_file']))} · Waiting since {local_time(invoice['created_at'])}"
+        "</div>"
+    )
 
     return (
-        "<!doctype html><html><head>"
-        "<meta charset='utf-8'>"
-        f"<style>{PAGE_STYLE}</style>"
-        "</head><body>"
-        + build_message_html(msg)
-        + "<div class='page-title'>Invoices waiting for review</div>"
-        f"<div class='page-subtitle'>{subtitle}</div>"
-        "<div class='layout'>"
-        "<div class='main-area'>"
-        + body_html
+        "<div class='card'>"
+        + header_html
+        + grid_html
+        + build_why_held_html(problem_list, invoice["problem_reasons"])
+        + meta_html
+        + build_button_row(invoice["ledger_id"])
         + "</div>"
-        + "<div>"
-        + build_side_panel_html()
-        + "<a class='link-button' href='/history'>View previous actions →</a>"
-        + "</div>"
-        + "</div>"
-        "</body></html>"
     )
 
 
@@ -342,47 +289,39 @@ def history():
         subtitle = f"{len(actions)} actions, newest first"
 
     if len(actions) == 0:
-        body_html = "<div class='empty-box'>No actions yet.</div>"
+        body_html = "<div class='empty-card'>No actions yet.</div>"
     else:
-        # Build the table rows, one action per row. Every value from the
-        # database is escaped before it goes into the page.
+        # One table row per action. Every database value is escaped. If the
+        # action has details (old -> new), they show in muted text under the vendor.
         rows_html = ""
         for action in actions:
-            time_html = html.escape(str(action["created_at"]))
-            invoice_number_html = html.escape(str(action["ledger_id"]))
-            vendor_html = build_vendor_html(action["vendor"])
-            amount_html = build_amount_html(action["amount_cents"], action["currency"])
-            action_html = build_action_word_html(action["action"])
+            details_html = ""
+            if action.get("details"):
+                details_html = f"<div class='muted small'>{html.escape(str(action['details']))}</div>"
 
             rows_html += (
                 "<tr>"
-                f"<td>{time_html}</td>"
-                f"<td>{invoice_number_html}</td>"
-                f"<td>{vendor_html}</td>"
-                f"<td>{amount_html}</td>"
-                f"<td>{action_html}</td>"
+                f"<td>{local_time(action['created_at'])}</td>"
+                f"<td>#{html.escape(str(action['ledger_id']))}</td>"
+                f"<td><b>{build_vendor_html(action['vendor'])}</b>{details_html}</td>"
+                f"<td>{build_amount_html(action['amount_cents'], action['currency'])}</td>"
+                f"<td>{build_action_badge(action['action'])}</td>"
                 "</tr>"
             )
 
         body_html = (
             "<table>"
-            "<tr><th>Time</th><th>Invoice #</th><th>Vendor</th><th>Amount</th><th>Action</th></tr>"
+            "<tr class='head-row'><th>Time</th><th>Invoice</th><th>Vendor</th><th>Amount</th><th>Action</th></tr>"
             + rows_html
             + "</table>"
         )
 
-    page_html = (
-        "<!doctype html><html><head>"
-        "<meta charset='utf-8'>"
-        f"<style>{PAGE_STYLE}</style>"
-        "</head><body>"
-        "<a class='link-button top-link' href='/pending'>← Back to waiting list</a>"
+    body_html = (
         "<div class='page-title'>Previous actions</div>"
         f"<div class='page-subtitle'>{subtitle}</div>"
         + body_html
-        + "</body></html>"
     )
-    return HTMLResponse(page_html)
+    return HTMLResponse(page("History", "history", body_html))
 
 
 @app.post("/approve/{ledger_id}")
@@ -403,113 +342,154 @@ def decline(ledger_id: int):
 def pending(msg: str = ""):
     invoices = get_pending_invoices()
 
-    if len(invoices) == 0:
-        empty_html = "<div class='empty-box'>Nothing waiting for review.</div>"
-        return HTMLResponse(build_page(empty_html, 0, msg))
+    if len(invoices) == 1:
+        subtitle = "1 invoice waiting, oldest first"
+    else:
+        subtitle = f"{len(invoices)} invoices waiting, oldest first"
 
-    # Build the table rows, one invoice per row.
-    rows_html = ""
-    for invoice in invoices:
-        problem_list = get_problem_list(invoice["problem_fields"])
-        fields = invoice["fields"]
-
-        # "Why held" column: plain-English list of problem fields.
-        why_held_html = f"<td>{build_why_held_html(problem_list, invoice['problem_reasons'])}</td>"
-
-        # "Waiting since" column: the created_at timestamp, escaped.
-        waiting_since_text = html.escape(str(invoice["created_at"]))
-        waiting_since_html = f"<td>{waiting_since_text}</td>"
-
-        # Vendor cell.
-        if invoice["vendor"] is None:
-            vendor_value_html = build_missing_html()
-        else:
-            vendor_value_html = html.escape(str(invoice["vendor"]))
-        vendor_html = build_field_cell(
-            "vendor", vendor_value_html, fields["vendor"]["confidence"], problem_list
-        )
-
-        # Date cell.
-        if invoice["invoice_date"] is None:
-            date_value_html = build_missing_html()
-        else:
-            date_value_html = html.escape(str(invoice["invoice_date"]))
-        date_html = build_field_cell("date", date_value_html, fields["date"]["confidence"], problem_list)
-
-        # Amount cell: bold, with the currency shown next to it.
-        amount_dollars = format_cents(invoice["amount_cents"])
-        if amount_dollars is None:
-            amount_value_html = build_missing_html()
-        else:
-            if invoice["currency"] is None:
-                currency_text = ""
-            else:
-                currency_text = html.escape(str(invoice["currency"]))
-            amount_value_html = f"<b>{html.escape(amount_dollars)} {currency_text}</b>"
-        amount_html = build_field_cell(
-            "amount", amount_value_html, fields["amount"]["confidence"], problem_list
-        )
-
-        # Tax cell. If tax_cents is NULL, show "unknown", not 0.
-        tax_dollars = format_cents(invoice["tax_cents"])
-        if tax_dollars is None:
-            tax_value_html = build_missing_html()
-        else:
-            tax_value_html = html.escape(tax_dollars)
-        tax_html = build_field_cell("tax", tax_value_html, fields["tax"]["confidence"], problem_list)
-
-        # Currency cell.
-        if invoice["currency"] is None:
-            currency_value_html = build_missing_html()
-        else:
-            currency_value_html = html.escape(str(invoice["currency"]))
-        currency_html = build_field_cell(
-            "currency", currency_value_html, fields["currency"]["confidence"], problem_list
-        )
-
-        # Category cell.
-        if invoice["category"] is None:
-            category_value_html = build_missing_html()
-        else:
-            category_value_html = html.escape(str(invoice["category"]))
-        category_html = build_field_cell(
-            "category", category_value_html, fields["category"]["confidence"], problem_list
-        )
-
-        # Source file cell. Plain metadata, not a gated field, so it never
-        # gets the problem-field highlight.
-        source_file_text = html.escape(str(invoice["source_file"]))
-        source_file_html = f"<td>{source_file_text}</td>"
-
-        # Actions cell: Approve and Decline buttons.
-        actions_html = build_actions_cell(invoice["ledger_id"])
-
-        row_html = (
-            "<tr>"
-            + why_held_html
-            + waiting_since_html
-            + vendor_html
-            + date_html
-            + amount_html
-            + tax_html
-            + currency_html
-            + category_html
-            + source_file_html
-            + actions_html
-            + "</tr>"
-        )
-
-        rows_html += row_html
-
-    table_html = (
-        "<table>"
-        "<tr>"
-        "<th>Why held</th><th>Waiting since</th><th>Vendor</th><th>Date</th>"
-        "<th>Amount</th><th>Tax</th><th>Currency</th><th>Category</th><th>Source File</th>"
-        "<th>Actions</th>"
-        "</tr>"
-        + rows_html
-        + "</table>"
+    body_html = (
+        "<div class='page-title'>Invoices waiting for review</div>"
+        f"<div class='page-subtitle'>{subtitle}</div>"
+        + build_last_action_bar()
     )
 
-    return HTMLResponse(build_page(table_html, len(invoices), msg))
+    # Empty state, or one card per invoice (oldest first).
+    if len(invoices) == 0:
+        body_html += "<div class='empty-card'>All caught up. Nothing is waiting for review.</div>"
+    else:
+        for invoice in invoices:
+            body_html += build_invoice_card(invoice)
+
+    return HTMLResponse(page("Pending", "pending", body_html, get_message(msg)))
+
+
+def find_pending_invoice(ledger_id):
+    # Look for this invoice among the pending ones. None if it is not pending.
+    for invoice in get_pending_invoices():
+        if invoice["ledger_id"] == ledger_id:
+            return invoice
+    return None
+
+
+def current_form_values(invoice):
+    # The invoice's saved values as the text shown in the Fix form boxes.
+    # Unknown values become an empty box (tax blank means unknown).
+    values = {}
+    values["vendor"] = invoice["vendor"] or ""
+    values["date"] = invoice["invoice_date"] or ""
+    values["amount"] = format_cents(invoice["amount_cents"]) or ""
+    values["tax"] = format_cents(invoice["tax_cents"]) or ""
+    values["currency"] = invoice["currency"] or ""
+    values["category"] = invoice["category"] or ""
+    return values
+
+
+def build_text_field(field_name, label, values, errors, hint=""):
+    # One labeled text box, with its red error text underneath if any.
+    # Everything shown is escaped.
+    css_class = "form-field"
+    error_html = ""
+    if field_name in errors:
+        css_class = "form-field has-error"
+        error_html = f"<div class='error-text'>{html.escape(errors[field_name])}</div>"
+
+    hint_html = ""
+    if hint != "":
+        hint_html = f"<div class='form-hint'>{html.escape(hint)}</div>"
+
+    return (
+        f"<div class='{css_class}'>"
+        f"<label for='{field_name}'>{html.escape(label)}</label>"
+        f"<input type='text' id='{field_name}' name='{field_name}' value='{html.escape(values[field_name], quote=True)}'>"
+        f"{hint_html}{error_html}</div>"
+    )
+
+
+def build_category_field(values, errors):
+    # The category dropdown. The current value is pre-selected.
+    options_html = "<option value=''>Choose a category</option>"
+    for category in CATEGORY_LIST:
+        selected = ""
+        if category == values["category"]:
+            selected = " selected"
+        options_html += f"<option value='{html.escape(category, quote=True)}'{selected}>{html.escape(category)}</option>"
+
+    css_class = "form-field"
+    error_html = ""
+    if "category" in errors:
+        css_class = "form-field has-error"
+        error_html = f"<div class='error-text'>{html.escape(errors['category'])}</div>"
+
+    return (
+        f"<div class='{css_class}'>"
+        "<label for='category'>Category</label>"
+        f"<select id='category' name='category'>{options_html}</select>"
+        f"{error_html}</div>"
+    )
+
+
+def build_fix_page(invoice, values, errors):
+    # The whole Fix page: a card with the form, built with page().
+    ledger_id_text = html.escape(str(invoice["ledger_id"]))
+
+    form_html = (
+        f"<form method='post' action='/fix/{ledger_id_text}'>"
+        + build_text_field("vendor", "Vendor", values, errors)
+        + build_text_field("date", "Date", values, errors, "Format: YYYY-MM-DD")
+        + build_text_field("amount", "Amount", values, errors)
+        + build_text_field("tax", "Tax", values, errors, "Leave blank if unknown")
+        + build_text_field("currency", "Currency", values, errors, "3 letters, like CAD")
+        + build_category_field(values, errors)
+        + "<div class='button-row'>"
+        "<button class='btn btn-blue' type='submit'>Save</button>"
+        "<a class='cancel-link' href='/pending'>Cancel</a>"
+        "</div></form>"
+    )
+
+    body_html = (
+        f"<div class='page-title'>Fix invoice #{ledger_id_text}</div>"
+        f"<div class='page-subtitle'>{html.escape(str(invoice['source_file']))} · "
+        "Saving corrects the values. The invoice stays pending until you approve it.</div>"
+        f"<div class='card'>{form_html}</div>"
+    )
+    return page("Fix invoice", "pending", body_html)
+
+
+@app.get("/fix/{ledger_id}", response_class=HTMLResponse)
+def fix_show(ledger_id: int):
+    # Show the form with the current values. Only pending invoices can be fixed.
+    invoice = find_pending_invoice(ledger_id)
+    if invoice is None:
+        return RedirectResponse("/pending?msg=already_decided", status_code=303)
+    return HTMLResponse(build_fix_page(invoice, current_form_values(invoice), {}))
+
+
+@app.post("/fix/{ledger_id}")
+def fix_save(
+    ledger_id: int,
+    vendor: str = Form(""),
+    date: str = Form(""),
+    amount: str = Form(""),
+    tax: str = Form(""),
+    currency: str = Form(""),
+    category: str = Form(""),
+):
+    # Only pending invoices can be fixed.
+    invoice = find_pending_invoice(ledger_id)
+    if invoice is None:
+        return RedirectResponse("/pending?msg=already_decided", status_code=303)
+
+    # Check what was typed. On errors, show the form again with the typed
+    # values kept and the messages under the boxes.
+    typed = {
+        "vendor": vendor, "date": date, "amount": amount,
+        "tax": tax, "currency": currency, "category": category,
+    }
+    clean_values, errors = validate_fix_form(typed)
+    if len(errors) > 0:
+        return HTMLResponse(build_fix_page(invoice, typed, errors))
+
+    # Save. True means something changed; False means nothing did.
+    if fix_invoice(ledger_id, clean_values):
+        return RedirectResponse("/pending?msg=fixed", status_code=303)
+    return RedirectResponse("/pending?msg=nochange", status_code=303)

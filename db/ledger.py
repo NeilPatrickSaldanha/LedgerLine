@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     min_confidence      REAL NOT NULL,
     problem_fields      TEXT NOT NULL DEFAULT '',
     problem_reasons     TEXT NOT NULL DEFAULT '',
+    file_hash           TEXT,
     created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -40,7 +41,8 @@ CREATE TABLE IF NOT EXISTS field_confidence (
 CREATE TABLE IF NOT EXISTS action_log (
     log_id      INTEGER PRIMARY KEY AUTOINCREMENT,
     ledger_id   INTEGER NOT NULL,
-    action      TEXT NOT NULL CHECK (action IN ('approved', 'rejected')),
+    action      TEXT NOT NULL CHECK (action IN ('approved', 'rejected', 'fixed')),
+    details     TEXT,
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (ledger_id) REFERENCES ledger (ledger_id)
 );
@@ -95,6 +97,7 @@ def insert_invoice(
     db_path: Path | str = DB_PATH,
     problem_fields: list[str] | None = None,
     problem_reasons: list[str] | None = None,
+    file_hash: str | None = None,
 ) -> int:
     """Write the ledger row and all field_confidence rows in one transaction.
 
@@ -148,8 +151,8 @@ def insert_invoice(
                 INSERT INTO ledger (
                     source_file, extraction_source, status,
                     vendor, invoice_date, amount_cents, tax_cents, currency, category,
-                    min_confidence, problem_fields, problem_reasons
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    min_confidence, problem_fields, problem_reasons, file_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     source_file,
@@ -164,6 +167,7 @@ def insert_invoice(
                     min_confidence,
                     problem_fields_text,
                     problem_reasons_text,
+                    file_hash,
                 ),
             )
             ledger_id = cursor.lastrowid
@@ -343,7 +347,7 @@ def get_last_action(db_path: Path | str = DB_PATH) -> dict | None:
     try:
         # Step 1: the newest line in the action log.
         log_row = conn.execute(
-            "SELECT ledger_id, action, created_at FROM action_log ORDER BY log_id DESC LIMIT 1"
+            "SELECT ledger_id, action, details, created_at FROM action_log ORDER BY log_id DESC LIMIT 1"
         ).fetchone()
 
         if log_row is None:
@@ -360,6 +364,7 @@ def get_last_action(db_path: Path | str = DB_PATH) -> dict | None:
             "amount_cents": ledger_row["amount_cents"],
             "currency": ledger_row["currency"],
             "action": log_row["action"],
+            "details": log_row["details"],
             "created_at": log_row["created_at"],
         }
     finally:
@@ -376,7 +381,7 @@ def get_action_history(db_path: Path | str = DB_PATH) -> list[dict]:
     try:
         # Step 1: every line in the action log, newest first.
         log_rows = conn.execute(
-            "SELECT log_id, ledger_id, action, created_at FROM action_log ORDER BY log_id DESC"
+            "SELECT log_id, ledger_id, action, details, created_at FROM action_log ORDER BY log_id DESC"
         ).fetchall()
 
         history = []
@@ -396,6 +401,7 @@ def get_action_history(db_path: Path | str = DB_PATH) -> list[dict]:
                     "amount_cents": ledger_row["amount_cents"],
                     "currency": ledger_row["currency"],
                     "action": log_row["action"],
+                    "details": log_row["details"],
                     "created_at": log_row["created_at"],
                 }
             )
@@ -428,5 +434,178 @@ def vendor_was_approved(vendor: str | None, db_path: Path | str = DB_PATH) -> bo
             (cleaned,),
         ).fetchone()
         return row["count"] > 0
+    finally:
+        conn.close()
+
+
+def find_invoice_by_hash(file_hash: str | None, db_path: Path | str = DB_PATH) -> dict | None:
+    """Find the first ledger row saved with this file hash.
+
+    Returns a dict with ledger_id and status, or None if there is no match.
+    Rows with a NULL hash never match.
+    """
+    # No hash means nothing to look up.
+    if file_hash is None:
+        return None
+
+    conn = get_connection(db_path)
+    try:
+        # Oldest row first, so "first row" is the original copy.
+        row = conn.execute(
+            "SELECT ledger_id, status FROM ledger WHERE file_hash = ? ORDER BY ledger_id ASC LIMIT 1",
+            (file_hash,),
+        ).fetchone()
+
+        if row is None:
+            return None
+        return {"ledger_id": row["ledger_id"], "status": row["status"]}
+    finally:
+        conn.close()
+
+
+# The fields a human can correct, in the order they are logged.
+EDITABLE_FIELDS = ("vendor", "date", "amount", "tax", "currency", "category")
+
+
+def _cents_to_text(cents):
+    # Turn integer cents into text like "100.00". None stays None.
+    if cents is None:
+        return None
+    return f"{cents // 100}.{cents % 100:02d}"
+
+
+def _show_for_log(value):
+    # How a value looks in the log text. None is shown as "unknown".
+    if value is None:
+        return "unknown"
+    return str(value)
+
+
+def fix_invoice(ledger_id: int, new_values: dict, db_path: Path | str = DB_PATH) -> bool:
+    """Correct values on a PENDING invoice. Does not approve or reject it.
+
+    new_values has the keys vendor, date, amount, tax, currency, category
+    (tax may be None for unknown). Only fields that really changed are
+    updated. Everything happens in one transaction. Returns True if
+    something was changed, False if the invoice is not pending or nothing
+    changed (in both cases nothing is written).
+    """
+    conn = get_connection(db_path)
+    try:
+        # Everything inside this "with conn:" block is one transaction.
+        with conn:
+            # Step 1: load the invoice. It must still be pending.
+            row = conn.execute("SELECT * FROM ledger WHERE ledger_id = ?", (ledger_id,)).fetchone()
+            if row is None or row["status"] != "pending":
+                return False
+
+            # Step 2: the current values, in the same shape as new_values.
+            # Money is compared as cents, so "100" and "100.00" are equal.
+            current_cents = {"amount": row["amount_cents"], "tax": row["tax_cents"]}
+            current_text = {
+                "vendor": row["vendor"],
+                "date": row["invoice_date"],
+                "currency": row["currency"],
+                "category": row["category"],
+            }
+            ledger_columns = {
+                "vendor": "vendor",
+                "date": "invoice_date",
+                "currency": "currency",
+                "category": "category",
+            }
+
+            # Step 3: find the fields that changed, and build the log text.
+            changed_fields = []
+            log_parts = []
+            for field_name in EDITABLE_FIELDS:
+                new_value = new_values[field_name]
+
+                if field_name == "amount" or field_name == "tax":
+                    old_shown = _cents_to_text(current_cents[field_name])
+                    new_shown = _cents_to_text(to_cents(new_value))
+                    is_changed = to_cents(new_value) != current_cents[field_name]
+                else:
+                    old_shown = current_text[field_name]
+                    new_shown = new_value
+                    is_changed = new_value != current_text[field_name]
+
+                if is_changed:
+                    changed_fields.append(field_name)
+                    log_parts.append(f"{field_name}: {_show_for_log(old_shown)} -> {_show_for_log(new_shown)}")
+
+            # Step 4: nothing changed means nothing is written, not even a log row.
+            if len(changed_fields) == 0:
+                return False
+
+            # Step 5: update the ledger column and the field_confidence row
+            # of each changed field. A human confirmed it, so confidence 1.0.
+            for field_name in changed_fields:
+                new_value = new_values[field_name]
+
+                if field_name == "amount":
+                    conn.execute("UPDATE ledger SET amount_cents = ? WHERE ledger_id = ?",
+                                 (to_cents(new_value), ledger_id))
+                elif field_name == "tax":
+                    conn.execute("UPDATE ledger SET tax_cents = ? WHERE ledger_id = ?",
+                                 (to_cents(new_value), ledger_id))
+                else:
+                    column = ledger_columns[field_name]
+                    conn.execute(f"UPDATE ledger SET {column} = ? WHERE ledger_id = ?",
+                                 (new_value, ledger_id))
+
+                conn.execute(
+                    "UPDATE field_confidence SET value = ?, confidence = 1.0, status = 'verified' "
+                    "WHERE ledger_id = ? AND field_name = ?",
+                    (new_value, ledger_id, field_name),
+                )
+
+            # Step 6: recompute min_confidence from the gated fields, the
+            # same way insert_invoice does.
+            min_confidence = None
+            for field_name in APPROVAL_GATED_FIELDS:
+                confidence_row = conn.execute(
+                    "SELECT confidence FROM field_confidence WHERE ledger_id = ? AND field_name = ?",
+                    (ledger_id, field_name),
+                ).fetchone()
+                if min_confidence is None or confidence_row["confidence"] < min_confidence:
+                    min_confidence = confidence_row["confidence"]
+
+            # Step 7: take the edited fields out of problem_fields (a
+            # comma-separated list) and their lines out of problem_reasons
+            # (one reason per line, starting with a label like "Amount:").
+            old_problem_fields = []
+            if row["problem_fields"] != "":
+                old_problem_fields = row["problem_fields"].split(",")
+            new_problem_fields = []
+            for name in old_problem_fields:
+                if name not in changed_fields:
+                    new_problem_fields.append(name)
+
+            old_reasons = []
+            if row["problem_reasons"] != "":
+                old_reasons = row["problem_reasons"].split("\n")
+            new_reasons = []
+            for reason in old_reasons:
+                keep_reason = True
+                for field_name in changed_fields:
+                    if reason.startswith(field_name.capitalize() + ":"):
+                        keep_reason = False
+                if keep_reason:
+                    new_reasons.append(reason)
+
+            conn.execute(
+                "UPDATE ledger SET min_confidence = ?, problem_fields = ?, problem_reasons = ? "
+                "WHERE ledger_id = ?",
+                (min_confidence, ",".join(new_problem_fields), "\n".join(new_reasons), ledger_id),
+            )
+
+            # Step 8: one log row saying what changed. The status is not touched.
+            conn.execute(
+                "INSERT INTO action_log (ledger_id, action, details) VALUES (?, 'fixed', ?)",
+                (ledger_id, "; ".join(log_parts)),
+            )
+
+            return True
     finally:
         conn.close()

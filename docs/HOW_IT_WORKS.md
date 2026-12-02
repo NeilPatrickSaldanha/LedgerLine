@@ -172,7 +172,6 @@ to an old table. Warning: this deletes every saved invoice.
 
 | Missing | Milestone |
 |---|---|
-| Fix page: correct a held field before approving | M5 (piece 4) |
 | Audit log of field edits (`action_log` only records Approve/Decline) | M7 |
 | A page for the totals (`totals_by_vendor`, `_by_month`, `_by_category` have no page) | M7 |
 | CSV export | M7 |
@@ -193,6 +192,12 @@ to an old table. Warning: this deletes every saved invoice.
 5. **Known vendor:** a human must have approved this vendor before. `auto_approved` rows do not count.
 
 **Config switch (`config.py`):** `AUTO_APPROVE_ENABLED = False` sends everything to a human.
+
+**Duplicate protection:** before any extraction, `process_file` computes the SHA-256 fingerprint of the file's bytes and saves it in `ledger.file_hash`. If the same fingerprint is already in the ledger, the new copy goes to `duplicates/`, no text extraction or API call happens, and no row is added. The summary line reads `DUPLICATE of #<id> (<status>)`. Only byte-identical files match; a re-scanned or re-saved PDF is a different file. Rows saved without a hash (older rows) never match.
+
+**Look and feel:** all pages are built with `page()` in `approval/ui.py`. It adds the top bar (LedgerLine, Pending with a count badge, History), the message banner and all the CSS. To add a page, build your own HTML body (escape every database value) and return `page(title, active_tab, body_html, message)`. Colors are CSS variables at the top of `PAGE_STYLE`, so they change in one place. Times are stored in UTC and shown in `DISPLAY_TIMEZONE` (set in `config.py`) by `local_time()`.
+
+**Fix page:** each pending card has a blue Fix button (`GET /fix/{id}`). The form shows vendor, date, amount, tax, currency and category with the current values (tax blank = unknown, category is a dropdown). Save (`POST /fix/{id}`) runs `validate_fix_form` (`approval/fix_form.py`); on errors the form comes back with the typed values and a red message under each bad box. On success `fix_invoice` (`db/ledger.py`) updates only the changed fields in one transaction: the ledger column and the `field_confidence` row (confidence 1.0, status verified), `min_confidence`, and it removes that field from `problem_fields` and its line from `problem_reasons`. It writes one `action_log` row with action `fixed` and details like `amount: 100.00 -> 150.00`. Fix never approves or rejects: the invoice stays pending and you still press Approve. Needs the `python-multipart` library (installed in the venv).
 
 ## 10. Glossary
 

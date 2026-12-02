@@ -8,6 +8,8 @@ import sqlite3
 import tempfile
 
 from db.ledger import (
+    find_invoice_by_hash,
+    fix_invoice,
     approve_invoice,
     decline_invoice,
     get_action_history,
@@ -514,6 +516,140 @@ else:
     if oldest["vendor"] != "Approve Me Ltd" or oldest["action"] != "approved":
         check_18_passed = False
 show_check(18, "get_action_history returns 2 actions, newest first", check_18_passed)
+
+
+# Check 19: a saved hash can be found again.
+hash_ledger_id = insert_invoice(
+    first_pending_extraction, "hash_me.pdf", "digital", "pending",
+    db_path=history_db_path, file_hash="abc123",
+)
+found = find_invoice_by_hash("abc123", history_db_path)
+check_19_passed = found == {"ledger_id": hash_ledger_id, "status": "pending"}
+show_check(19, "find_invoice_by_hash finds a saved hash", check_19_passed)
+
+
+# Check 20: an unknown hash returns None.
+check_20_passed = find_invoice_by_hash("nope", history_db_path) is None
+show_check(20, "find_invoice_by_hash returns None for an unknown hash", check_20_passed)
+
+
+# Check 21: insert_invoice without a hash still works, and that row never
+# matches a hash search (its hash is NULL).
+no_hash_id = insert_invoice(
+    first_pending_extraction, "no_hash.pdf", "digital", "pending", db_path=history_db_path
+)
+check_21_passed = no_hash_id > 0 and find_invoice_by_hash("", history_db_path) is None
+show_check(21, "insert_invoice works without a hash; NULL hash never matches", check_21_passed)
+
+
+# For the fix checks, use a third fresh database.
+fix_db_fd, fix_db_path = tempfile.mkstemp(suffix=".db")
+os.close(fix_db_fd)
+init_db(fix_db_path)
+
+# An invoice held because of its amount and tax, plus one other reason that
+# is not about a single field.
+fix_extraction = InvoiceExtraction(
+    vendor=good_field("Acme"),
+    date=good_field("2026-01-15"),
+    amount=FieldValue(value="100.00", confidence=0.5, status="verified", source_quote=""),
+    tax=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
+    currency=good_field("USD"),
+    category=good_category(),
+    subtotal=FieldValue(value=None, confidence=0.0, status="missing", source_quote=""),
+)
+fix_id = insert_invoice(
+    fix_extraction, "fix_me.pdf", "digital", "pending", db_path=fix_db_path,
+    problem_fields=["amount", "tax"],
+    problem_reasons=["Amount: only 50% sure (needs 85%)", "Tax: not found on the document", "New vendor: first invoice always needs a human check"],
+)
+
+# The values the person typed: amount and vendor changed, the rest the same.
+fix_values = {
+    "vendor": "Beta", "date": "2026-01-15", "amount": "150.00",
+    "tax": None, "currency": "USD", "category": "software",
+}
+fix_result = fix_invoice(fix_id, fix_values, fix_db_path)
+
+# A small helper to read rows back from the fix database.
+fix_conn = sqlite3.connect(fix_db_path)
+fix_conn.row_factory = sqlite3.Row
+ledger_row = fix_conn.execute("SELECT * FROM ledger WHERE ledger_id = ?", (fix_id,)).fetchone()
+amount_conf_row = fix_conn.execute(
+    "SELECT * FROM field_confidence WHERE ledger_id = ? AND field_name = 'amount'", (fix_id,)
+).fetchone()
+vendor_conf_row = fix_conn.execute(
+    "SELECT * FROM field_confidence WHERE ledger_id = ? AND field_name = 'vendor'", (fix_id,)
+).fetchone()
+
+
+# Check 22: fix_invoice updates the ledger and field_confidence, and the
+# invoice stays pending.
+check_22_passed = True
+if fix_result is not True:
+    check_22_passed = False
+if ledger_row["amount_cents"] != 15000 or ledger_row["vendor"] != "Beta":
+    check_22_passed = False
+if ledger_row["status"] != "pending":
+    check_22_passed = False
+if amount_conf_row["value"] != "150.00" or amount_conf_row["confidence"] != 1.0 or amount_conf_row["status"] != "verified":
+    check_22_passed = False
+if vendor_conf_row["value"] != "Beta" or vendor_conf_row["confidence"] != 1.0:
+    check_22_passed = False
+show_check(22, "fix_invoice updates ledger and field_confidence, stays pending", check_22_passed)
+
+
+# Check 23: it logs one "fixed" row with old -> new for changed fields only.
+log_rows = fix_conn.execute("SELECT * FROM action_log WHERE ledger_id = ?", (fix_id,)).fetchall()
+check_23_passed = len(log_rows) == 1 and log_rows[0]["action"] == "fixed"
+if check_23_passed:
+    if log_rows[0]["details"] != "vendor: Acme -> Beta; amount: 100.00 -> 150.00":
+        check_23_passed = False
+show_check(23, "fix_invoice logs old -> new for changed fields only", check_23_passed)
+
+
+# Check 24: the edited field is removed from problem_fields and its reason is
+# removed; other reasons stay; min_confidence is recomputed.
+check_24_passed = True
+if ledger_row["problem_fields"] != "tax":
+    check_24_passed = False
+if ledger_row["problem_reasons"] != "Tax: not found on the document\nNew vendor: first invoice always needs a human check":
+    check_24_passed = False
+if ledger_row["min_confidence"] != 0.0:
+    check_24_passed = False
+show_check(24, "fix_invoice clears the edited field's problem and reason, keeps the rest", check_24_passed)
+
+
+# Check 25: unchanged values return False and write no log row.
+log_count_before = fix_conn.execute("SELECT COUNT(*) FROM action_log").fetchone()[0]
+same_result = fix_invoice(fix_id, fix_values, fix_db_path)
+log_count_after = fix_conn.execute("SELECT COUNT(*) FROM action_log").fetchone()[0]
+check_25_passed = same_result is False and log_count_before == log_count_after
+show_check(25, "fix_invoice with unchanged values returns False and logs nothing", check_25_passed)
+
+
+# Check 26: a non-pending invoice is not changed and not logged.
+approve_invoice(fix_id, fix_db_path)
+log_count_before = fix_conn.execute("SELECT COUNT(*) FROM action_log").fetchone()[0]
+late_values = dict(fix_values)
+late_values["vendor"] = "Gamma"
+late_result = fix_invoice(fix_id, late_values, fix_db_path)
+log_count_after = fix_conn.execute("SELECT COUNT(*) FROM action_log").fetchone()[0]
+vendor_now = fix_conn.execute("SELECT vendor FROM ledger WHERE ledger_id = ?", (fix_id,)).fetchone()[0]
+check_26_passed = late_result is False and vendor_now == "Beta" and log_count_before == log_count_after
+show_check(26, "fix_invoice ignores a non-pending invoice", check_26_passed)
+
+
+# Check 27: get_action_history and get_last_action carry the details text.
+fixed_entries = []
+for entry in get_action_history(fix_db_path):
+    if entry["action"] == "fixed":
+        fixed_entries.append(entry)
+check_27_passed = len(fixed_entries) == 1 and fixed_entries[0]["details"] == "vendor: Acme -> Beta; amount: 100.00 -> 150.00"
+show_check(27, "action history includes the details text of a fix", check_27_passed)
+
+fix_conn.close()
+os.remove(fix_db_path)
 
 
 # Clean up the second temporary database file.
